@@ -40,7 +40,10 @@ def deliver_recipient(campaign_id, recipient_id):
         if recipient.next_attempt_at and recipient.next_attempt_at > timezone.now():
             return max(1, int((recipient.next_attempt_at - timezone.now()).total_seconds()))
         contact = Contact.objects.select_for_update().get(pk=recipient.contact_id)
-        if blocked(recipient.email, contact):
+        eligibility_contact = contact
+        if contact.merged_into_id:
+            eligibility_contact = Contact.objects.select_for_update().get(pk=contact.merged_into_id)
+        if blocked(recipient.email, eligibility_contact):
             recipient.status = 'suppressed'
             recipient.error_message = 'Recipient no longer eligible.'
         elif recipient.first_attempt_at < timezone.now() - timedelta(hours=23):

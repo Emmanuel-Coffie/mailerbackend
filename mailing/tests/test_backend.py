@@ -120,7 +120,7 @@ class BackendTests(BackendFixture, TestCase):
         result = self.client.post(self.endpoint('prepare'))
         self.assertEqual(result.status_code, 200)
         self.assertEqual(result.data, {'selected': 7, 'duplicates_removed': 1, 'unsubscribed_excluded': 1,
-            'bounced_excluded': 1, 'suppressed_excluded': 2, 'invalid_excluded': 1, 'eligible': 1})
+            'bounced_excluded': 1, 'suppressed_excluded': 2, 'invalid_excluded': 1, 'manually_excluded': 0, 'eligible': 1})
         self.client.post(self.endpoint('prepare'))
         self.assertEqual(self.campaign.recipients.count(), 1)
 

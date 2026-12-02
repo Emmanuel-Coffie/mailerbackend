@@ -22,9 +22,8 @@ and unsubscribe links. Removing a list keeps its contacts and removes it from
 draft audiences. Scheduled and queued campaigns retain their prepared audience.
 
 Contact responses include `blacklisted`, and import previews and results
-include a `blacklisted` count. Existing suppressions, unsubscribes, and provider
-bounces or complaints apply across workspaces. Status changes made on a contact
-in a personal workspace create a suppression scoped to that workspace.
+include a `blacklisted` count. Suppressions, unsubscribes, and provider
+bounces or complaints apply across workspaces.
 
 Apply migration `0003_workspaces_and_removal` before releasing the matching web
 app. Back up the database before migrating and coordinate restarts of the web
@@ -32,6 +31,30 @@ and Celery processes. After workspace use begins, reversing the migration can
 fail because the former schema requires globally unique contact emails. Use
 the pre-migration backup for a database rollback and account for any writes
 made after the backup.
+
+## Shared library
+
+Signed-in users can read the same contacts and lists and use them in their own
+campaigns. Staff and users granted **Can manage shared contacts and lists**
+can import, edit, and remove shared audience records. Grant this permission
+through Django Admin, directly or through a group, to delegate audience
+management without granting workspace access. The list deletion confirmation
+shows affected draft counts. Each draft can exclude addresses independently.
+Existing prepared audiences are retained, with suppression checked at delivery.
+
+Templates are personal by default. Authors can publish them as shared and
+other users can preview and use them. Selected template content is copied into
+the draft, so future edits to a template do not affect the draft.
+
+Migrations 0004 and 0005 add the library fields and consolidate existing
+contacts and list memberships while preserving campaign owners, delivery
+history and unsubscribe URLs. Existing legacy templates become shared and
+personal templates stay private. The merge prefers the legacy contact when
+duplicates exist and preserves the strongest suppression reason. Back up the
+database before release and pause audience writes and campaign delivery during
+the migration. Resume the web service, worker and scheduler on the same version
+before updating the frontend. Migration 0005 has no automatic reversal. Restore
+from the backup if the merge needs to be rolled back.
 
 ## Project layout
 

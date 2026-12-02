@@ -43,7 +43,8 @@ def require_draft(campaign):
         raise ValidationError('Only draft campaigns may be edited or prepared.')
 
 def freeze_content(campaign):
-    if campaign.template and campaign.template.workspace == campaign.workspace:
+    if (not campaign.template_copied and campaign.template
+            and (campaign.template.shared or campaign.template.workspace == campaign.workspace)):
         for field in ('subject', 'html_content', 'text_content'):
             if not getattr(campaign, field):
                 setattr(campaign, field, getattr(campaign.template, field))
@@ -64,16 +65,20 @@ def freeze_content(campaign):
 def prepare_campaign(campaign_id):
     campaign = Campaign.objects.select_for_update().get(pk=campaign_id)
     require_draft(campaign)
-    lists = campaign.contact_lists.filter(workspace=campaign.workspace)
+    lists = campaign.contact_lists.filter(workspace='')
     selected = Contact.objects.filter(
-        contact_lists__in=lists, workspace=campaign.workspace, active_record=True,
+        contact_lists__in=lists, workspace='', active_record=True,
     )
     contacts = list(selected.distinct())
     report = {'selected': selected.count(), 'duplicates_removed': selected.count() - len(contacts),
               'unsubscribed_excluded': 0, 'bounced_excluded': 0, 'suppressed_excluded': 0,
-              'invalid_excluded': 0, 'eligible': 0}
+              'invalid_excluded': 0, 'manually_excluded': 0, 'eligible': 0}
     eligible_ids = []
+    excluded = set(campaign.excluded_emails)
     for contact in contacts:
+        if contact.email in excluded:
+            report['manually_excluded'] += 1
+            continue
         if contact.status != 'active':
             report[contact.status + '_excluded'] += 1
             continue
@@ -291,7 +296,8 @@ def test_campaign(campaign, address):
         raise ValidationError('This campaign has been removed.')
     if blocked(address.lower(), workspace=campaign.workspace):
         raise DeliveryError('Recipient is blacklisted.')
-    if campaign.template and campaign.template.workspace == campaign.workspace:
+    if (not campaign.template_copied and campaign.template
+            and (campaign.template.shared or campaign.template.workspace == campaign.workspace)):
         for field in ('subject', 'html_content', 'text_content'):
             setattr(campaign, field, getattr(campaign, field) or getattr(campaign.template, field))
     campaign.from_email = campaign.from_email or settings.RESEND_FROM_EMAIL

@@ -1,3 +1,4 @@
+from django.db.models import Q
 from rest_framework import serializers
 from .models import Contact, ContactList, EmailTemplate, Campaign, CampaignRecipient
 
@@ -10,12 +11,20 @@ class WorkspaceSerializer(serializers.ModelSerializer):
         fields.pop('workspace', None)
         fields.pop('active_record', None)
         fields.pop('archived', None)
+        fields.pop('merged_into', None)
+        fields.pop('template_copied', None)
         workspace = self.context.get('workspace', '')
         for name in ('contacts', 'contact_lists', 'template'):
             if name in fields:
                 field = fields[name]
                 relation = field.child_relation if hasattr(field, 'child_relation') else field
-                relation.queryset = relation.queryset.filter(workspace=workspace)
+                if name == 'template':
+                    visible = Q(workspace=workspace) | Q(shared=True)
+                    if isinstance(self.instance, Campaign):
+                        visible |= Q(pk=self.instance.template_id)
+                    relation.queryset = relation.queryset.filter(visible)
+                else:
+                    relation.queryset = relation.queryset.filter(workspace='')
                 if name == 'contacts':
                     relation.queryset = relation.queryset.filter(active_record=True)
         return fields
@@ -52,11 +61,41 @@ class ContactListSerializer(WorkspaceSerializer):
         fields = '__all__'
 
 class EmailTemplateSerializer(WorkspaceSerializer):
+    can_edit = serializers.SerializerMethodField()
+
+    def get_can_edit(self, template):
+        request = self.context.get('request')
+        return bool(request and (request.user.is_staff or
+                                 template.workspace == self.context['workspace']))
+
     class Meta:
         model = EmailTemplate
         fields = '__all__'
 
 class CampaignSerializer(WorkspaceSerializer):
+    excluded_emails = serializers.ListField(
+        child=serializers.EmailField(max_length=254), max_length=1000, required=False,
+    )
+
+    def validate_excluded_emails(self, values):
+        return list(dict.fromkeys(email.lower() for email in values))
+
+    def copy_template(self, values, previous=None):
+        template = values.get('template')
+        if template and (previous is None or template.pk != previous.template_id):
+            for field in ('subject', 'html_content', 'text_content'):
+                current = getattr(previous, field, '')
+                values[field] = values.get(field, current) or getattr(template, field)
+            values['template_copied'] = True
+
+    def create(self, validated_data):
+        self.copy_template(validated_data)
+        return super().create(validated_data)
+
+    def update(self, instance, validated_data):
+        self.copy_template(validated_data, instance)
+        return super().update(instance, validated_data)
+
     class Meta:
         model = Campaign
         fields = '__all__'

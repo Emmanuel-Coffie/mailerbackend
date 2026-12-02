@@ -7,8 +7,8 @@ from django.shortcuts import get_object_or_404
 from django.utils.functional import cached_property
 from rest_framework import viewsets
 from rest_framework.decorators import action, api_view, authentication_classes, permission_classes
-from rest_framework.exceptions import ValidationError
-from rest_framework.permissions import AllowAny
+from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from .models import Contact, ContactList, Campaign, EmailTemplate, CampaignRecipient, CampaignAttachment, Suppression
 from .serializers import (ContactSerializer, ContactListSerializer, CampaignSerializer, EmailTemplateSerializer,
@@ -16,7 +16,7 @@ from .serializers import (ContactSerializer, ContactListSerializer, CampaignSeri
 from .services import (prepare_campaign, queue_campaign, schedule_campaign, cancel_campaign, import_contacts,
                        require_draft, unsubscribe_recipient, test_campaign, DeliveryError)
 from .utils import render_content
-from .permissions import IsEmailAdmin
+from .permissions import IsEmailAdmin, SharedAudiencePermission, can_manage_audience
 from .workspaces import workspace_for
 
 class SafeDestroyMixin:
@@ -41,7 +41,12 @@ class WorkspaceViewSet(SafeDestroyMixin, viewsets.ModelViewSet):
         serializer.save(workspace=self.workspace)
 
 
-class ContactViewSet(WorkspaceViewSet):
+class SharedAudienceViewSet(WorkspaceViewSet):
+    permission_classes = [IsAuthenticated, SharedAudiencePermission]
+    workspace = ''
+
+
+class ContactViewSet(SharedAudienceViewSet):
     queryset = Contact.objects.all()
     serializer_class = ContactSerializer
     search_fields = ['first_name', 'last_name', 'email', 'company', 'position']
@@ -88,10 +93,19 @@ class ContactViewSet(WorkspaceViewSet):
             raise ValidationError('Provide a CSV in the file field (multipart/form-data).')
         return Response(import_contacts(upload, request.data.get('contact_list_id'), request.data.get('group_by', 'auto'), request.data.get('preview') == 'true', self.workspace))
 
-class ContactListViewSet(WorkspaceViewSet):
+class ContactListViewSet(SharedAudienceViewSet):
     queryset = ContactList.objects.all()
     serializer_class = ContactListSerializer
     search_fields = ['name']
+
+    @action(detail=True, url_path='delete-impact')
+    def delete_impact(self, request, pk=None):
+        if not can_manage_audience(request.user):
+            raise PermissionDenied(SharedAudiencePermission.message)
+        target = self.get_object()
+        return Response({'draft_count': Campaign.objects.filter(
+            contact_lists=target, status='draft', archived=False,
+        ).count()})
 
     def change_contacts(self, request, add):
         serializer = ContactIDsSerializer(data=request.data, context=self.get_serializer_context())
@@ -113,6 +127,17 @@ class EmailTemplateViewSet(WorkspaceViewSet):
     queryset = EmailTemplate.objects.all()
     serializer_class = EmailTemplateSerializer
     search_fields = ['name', 'subject']
+
+    def get_queryset(self):
+        return self.queryset.filter(Q(workspace=self.workspace) | Q(shared=True))
+
+    def get_object(self):
+        template = super().get_object()
+        if self.action in ('update', 'partial_update', 'destroy') and (
+            template.workspace != self.workspace and not self.request.user.is_staff
+        ):
+            raise PermissionDenied('Only the template owner or an administrator can change it.')
+        return template
 
     @action(detail=True, methods=['post'])
     def preview(self, request, pk=None):
@@ -233,7 +258,7 @@ class CampaignViewSet(WorkspaceViewSet):
 @api_view(['GET'])
 def dashboard(request):
     workspace = workspace_for(request)
-    contacts = Contact.objects.filter(workspace=workspace, active_record=True)
+    contacts = Contact.objects.filter(workspace='', active_record=True)
     campaigns = Campaign.objects.filter(workspace=workspace, archived=False)
     result = {'total_contacts': contacts.count(), 'total_campaigns': campaigns.count()}
     for status in ('active', 'unsubscribed', 'bounced', 'suppressed'):
@@ -247,10 +272,11 @@ def dashboard(request):
 
 @api_view(['GET'])
 def workspaces(request):
+    access = {'can_manage_audience': can_manage_audience(request.user)}
     if not request.user.is_staff:
-        return Response({'can_switch': False, 'users': []})
+        return Response({**access, 'can_switch': False, 'users': []})
     users = get_user_model().objects.exclude(pk=request.user.pk).order_by('username')
-    return Response({'can_switch': True, 'users': list(users.values('id', 'username'))})
+    return Response({**access, 'can_switch': True, 'users': list(users.values('id', 'username'))})
 
 
 @api_view(['GET'])

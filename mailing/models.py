@@ -25,6 +25,7 @@ class Contact(WorkspaceRecord):
     last_name = models.CharField(max_length=150, blank=True)
     email = models.EmailField()
     active_record = models.BooleanField(default=True, null=True, editable=False)
+    merged_into = models.ForeignKey('self', null=True, on_delete=models.SET_NULL, editable=False)
     company = models.CharField(max_length=255, blank=True, db_index=True)
     phone = models.CharField(max_length=50, blank=True)
     position = models.CharField(max_length=255, blank=True)
@@ -37,6 +38,7 @@ class Contact(WorkspaceRecord):
     bounced_at = models.DateTimeField(null=True, blank=True)
 
     class Meta(WorkspaceRecord.Meta):
+        permissions = [('manage_shared_audience', 'Can manage shared contacts and lists')]
         constraints = [models.UniqueConstraint(
             fields=['workspace', 'email', 'active_record'], name='unique_active_workspace_contact',
         )]
@@ -80,6 +82,7 @@ class Suppression(models.Model):
         super().save(*args, **kwargs)
 
 class EmailTemplate(WorkspaceRecord):
+    shared = models.BooleanField(default=False, db_index=True)
     name = models.CharField(max_length=255)
     subject = models.CharField(max_length=998)
     html_content = models.TextField(blank=True)
@@ -96,6 +99,8 @@ class Campaign(WorkspaceRecord):
     text_content = models.TextField(blank=True)
     template = models.ForeignKey(EmailTemplate, null=True, blank=True, on_delete=models.SET_NULL)
     contact_lists = models.ManyToManyField(ContactList, blank=True)
+    excluded_emails = models.JSONField(default=list, blank=True)
+    template_copied = models.BooleanField(default=False, editable=False)
     from_name = models.CharField(max_length=255, blank=True)
     from_email = models.EmailField(blank=True)
     reply_to = models.EmailField(blank=True)
