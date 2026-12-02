@@ -1,7 +1,34 @@
 from rest_framework import serializers
 from .models import Contact, ContactList, EmailTemplate, Campaign, CampaignRecipient
 
-class ContactSerializer(serializers.ModelSerializer):
+from .services import blocked
+
+
+class WorkspaceSerializer(serializers.ModelSerializer):
+    def get_fields(self):
+        fields = super().get_fields()
+        fields.pop('workspace', None)
+        fields.pop('active_record', None)
+        fields.pop('archived', None)
+        workspace = self.context.get('workspace', '')
+        for name in ('contacts', 'contact_lists', 'template'):
+            if name in fields:
+                field = fields[name]
+                relation = field.child_relation if hasattr(field, 'child_relation') else field
+                relation.queryset = relation.queryset.filter(workspace=workspace)
+                if name == 'contacts':
+                    relation.queryset = relation.queryset.filter(active_record=True)
+        return fields
+
+
+class ContactSerializer(WorkspaceSerializer):
+    blacklisted = serializers.SerializerMethodField()
+
+    def get_blacklisted(self, contact):
+        if hasattr(contact, 'is_blacklisted'):
+            return contact.is_blacklisted or contact.status != 'active'
+        return blocked(contact.email, contact)
+
     email = serializers.EmailField()
     class Meta:
         model = Contact
@@ -10,24 +37,26 @@ class ContactSerializer(serializers.ModelSerializer):
 
     def validate_email(self, value):
         value = value.strip().lower()
-        existing = Contact.objects.filter(email=value)
+        existing = Contact.objects.filter(
+            email=value, workspace=self.context.get('workspace', ''), active_record=True,
+        )
         if self.instance:
             existing = existing.exclude(pk=self.instance.pk)
         if existing.exists():
             raise serializers.ValidationError('A contact with this email already exists.')
         return value
 
-class ContactListSerializer(serializers.ModelSerializer):
+class ContactListSerializer(WorkspaceSerializer):
     class Meta:
         model = ContactList
         fields = '__all__'
 
-class EmailTemplateSerializer(serializers.ModelSerializer):
+class EmailTemplateSerializer(WorkspaceSerializer):
     class Meta:
         model = EmailTemplate
         fields = '__all__'
 
-class CampaignSerializer(serializers.ModelSerializer):
+class CampaignSerializer(WorkspaceSerializer):
     class Meta:
         model = Campaign
         fields = '__all__'
@@ -48,6 +77,13 @@ class RecipientSerializer(serializers.ModelSerializer):
 
 class ContactIDsSerializer(serializers.Serializer):
     contact_ids = serializers.PrimaryKeyRelatedField(queryset=Contact.objects.all(), many=True, allow_empty=False)
+
+    def get_fields(self):
+        fields = super().get_fields()
+        fields['contact_ids'].child_relation.queryset = Contact.objects.filter(
+            workspace=self.context['workspace'], active_record=True,
+        )
+        return fields
 
 class ScheduleSerializer(serializers.Serializer):
     scheduled_at = serializers.DateTimeField()

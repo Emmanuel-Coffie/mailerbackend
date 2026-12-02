@@ -1,19 +1,23 @@
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.db import transaction, IntegrityError
-from django.db.models import Q, Sum
+from django.db.models import Exists, OuterRef, Q, Sum
 from django.db.models.deletion import ProtectedError
 from django.shortcuts import get_object_or_404
+from django.utils.functional import cached_property
 from rest_framework import viewsets
 from rest_framework.decorators import action, api_view, authentication_classes, permission_classes
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
-from .models import Contact, ContactList, Campaign, EmailTemplate, CampaignRecipient, CampaignAttachment
+from .models import Contact, ContactList, Campaign, EmailTemplate, CampaignRecipient, CampaignAttachment, Suppression
 from .serializers import (ContactSerializer, ContactListSerializer, CampaignSerializer, EmailTemplateSerializer,
                           RecipientSerializer, ContactIDsSerializer, ScheduleSerializer, TestEmailSerializer)
 from .services import (prepare_campaign, queue_campaign, schedule_campaign, cancel_campaign, import_contacts,
                        require_draft, unsubscribe_recipient, test_campaign, DeliveryError)
 from .utils import render_content
+from .permissions import IsEmailAdmin
+from .workspaces import workspace_for
 
 class SafeDestroyMixin:
     def perform_destroy(self, instance):
@@ -22,36 +26,75 @@ class SafeDestroyMixin:
         except ProtectedError:
             raise ValidationError('This record has delivery history and cannot be deleted.')
 
-class ContactViewSet(SafeDestroyMixin, viewsets.ModelViewSet):
+class WorkspaceViewSet(SafeDestroyMixin, viewsets.ModelViewSet):
+    @cached_property
+    def workspace(self):
+        return workspace_for(self.request)
+
+    def get_queryset(self):
+        return super().get_queryset().filter(workspace=self.workspace)
+
+    def get_serializer_context(self):
+        return {**super().get_serializer_context(), 'workspace': self.workspace}
+
+    def perform_create(self, serializer):
+        serializer.save(workspace=self.workspace)
+
+
+class ContactViewSet(WorkspaceViewSet):
     queryset = Contact.objects.all()
     serializer_class = ContactSerializer
     search_fields = ['first_name', 'last_name', 'email', 'company', 'position']
     filterset_fields = ['status', 'company', 'contact_lists']
     ordering_fields = ['email', 'company', 'created_at', 'first_name', 'last_name']
 
-    def perform_create(self, serializer):
+    def get_queryset(self):
+        queryset = super().get_queryset().filter(active_record=True)
+        if self.action in ('update', 'partial_update'):
+            queryset = queryset.select_for_update()
+        return queryset.annotate(is_blacklisted=Exists(Suppression.objects.filter(
+            email=OuterRef('email'), workspace__in=['', self.workspace],
+        )))
+
+    def save_contact(self, serializer, **kwargs):
         try:
             with transaction.atomic():
-                serializer.save()
+                serializer.save(**kwargs)
         except IntegrityError:
             raise ValidationError({'email': 'A contact with this email already exists.'})
 
-    perform_update = perform_create
+    def perform_create(self, serializer):
+        self.save_contact(serializer, workspace=self.workspace)
+
+    @transaction.atomic
+    def update(self, request, *args, **kwargs):
+        return super().update(request, *args, **kwargs)
+
+    def perform_update(self, serializer):
+        self.save_contact(serializer)
+        del serializer.instance.is_blacklisted
+
+    @transaction.atomic
+    def perform_destroy(self, instance):
+        contact = get_object_or_404(Contact.objects.select_for_update(), pk=instance.pk, active_record=True)
+        contact.active_record = None
+        contact.save(update_fields=['active_record', 'updated_at'])
+        contact.contact_lists.clear()
 
     @action(detail=False, methods=['post'], url_path='import')
     def import_csv(self, request):
         upload = request.FILES.get('file')
         if not upload:
             raise ValidationError('Provide a CSV in the file field (multipart/form-data).')
-        return Response(import_contacts(upload, request.data.get('contact_list_id'), request.data.get('group_by', 'auto'), request.data.get('preview') == 'true'))
+        return Response(import_contacts(upload, request.data.get('contact_list_id'), request.data.get('group_by', 'auto'), request.data.get('preview') == 'true', self.workspace))
 
-class ContactListViewSet(SafeDestroyMixin, viewsets.ModelViewSet):
+class ContactListViewSet(WorkspaceViewSet):
     queryset = ContactList.objects.all()
     serializer_class = ContactListSerializer
     search_fields = ['name']
 
     def change_contacts(self, request, add):
-        serializer = ContactIDsSerializer(data=request.data)
+        serializer = ContactIDsSerializer(data=request.data, context=self.get_serializer_context())
         serializer.is_valid(raise_exception=True)
         target = self.get_object()
         method = target.contacts.add if add else target.contacts.remove
@@ -66,7 +109,7 @@ class ContactListViewSet(SafeDestroyMixin, viewsets.ModelViewSet):
     def remove_contacts(self, request, pk=None):
         return self.change_contacts(request, False)
 
-class EmailTemplateViewSet(SafeDestroyMixin, viewsets.ModelViewSet):
+class EmailTemplateViewSet(WorkspaceViewSet):
     queryset = EmailTemplate.objects.all()
     serializer_class = EmailTemplateSerializer
     search_fields = ['name', 'subject']
@@ -78,12 +121,15 @@ class EmailTemplateViewSet(SafeDestroyMixin, viewsets.ModelViewSet):
             raise ValidationError('Provide a JSON object of sample variables.')
         return Response(render_content(template.subject, template.html_content, template.text_content, request.data))
 
-class CampaignViewSet(SafeDestroyMixin, viewsets.ModelViewSet):
+class CampaignViewSet(WorkspaceViewSet):
     queryset = Campaign.objects.all()
     serializer_class = CampaignSerializer
     search_fields = ['name', 'subject']
     filterset_fields = ['status']
     ordering_fields = ['created_at', 'scheduled_at', 'name']
+
+    def get_queryset(self):
+        return super().get_queryset().filter(archived=False)
 
     @action(detail=True, methods=['get', 'post'])
     @transaction.atomic
@@ -125,10 +171,12 @@ class CampaignViewSet(SafeDestroyMixin, viewsets.ModelViewSet):
 
     @transaction.atomic
     def destroy(self, request, *args, **kwargs):
-        campaign = Campaign.objects.select_for_update().get(pk=self.get_object().pk)
-        require_draft(campaign)
-        campaign.recipients.all().delete()
-        return super().destroy(request, *args, **kwargs)
+        campaign = get_object_or_404(self.get_queryset().select_for_update(), pk=self.get_object().pk)
+        campaign.archived = True
+        if campaign.status in ('scheduled', 'queued', 'sending'):
+            campaign.status = 'cancelled'
+        campaign.save(update_fields=['archived', 'status', 'updated_at'])
+        return Response(status=204)
 
     @action(detail=True, methods=['post'])
     def prepare(self, request, pk=None):
@@ -184,17 +232,29 @@ class CampaignViewSet(SafeDestroyMixin, viewsets.ModelViewSet):
 
 @api_view(['GET'])
 def dashboard(request):
-    result = {'total_contacts': Contact.objects.count(), 'total_campaigns': Campaign.objects.count()}
+    workspace = workspace_for(request)
+    contacts = Contact.objects.filter(workspace=workspace, active_record=True)
+    campaigns = Campaign.objects.filter(workspace=workspace, archived=False)
+    result = {'total_contacts': contacts.count(), 'total_campaigns': campaigns.count()}
     for status in ('active', 'unsubscribed', 'bounced', 'suppressed'):
-        result[status + '_contacts'] = Contact.objects.filter(status=status).count()
+        result[status + '_contacts'] = contacts.filter(status=status).count()
     for status in ('draft', 'scheduled', 'completed'):
-        result[status + '_campaigns'] = Campaign.objects.filter(status=status).count()
+        result[status + '_campaigns'] = campaigns.filter(status=status).count()
     for name in ('sent', 'delivered', 'bounced', 'failed'):
-        result['total_' + name] = Campaign.objects.aggregate(value=Sum(name + '_count'))['value'] or 0
-    result['recent_campaigns'] = CampaignSerializer(Campaign.objects.all()[:5], many=True).data
+        result['total_' + name] = campaigns.aggregate(value=Sum(name + '_count'))['value'] or 0
+    result['recent_campaigns'] = CampaignSerializer(campaigns[:5], many=True).data
     return Response(result)
 
 @api_view(['GET'])
+def workspaces(request):
+    if not request.user.is_staff:
+        return Response({'can_switch': False, 'users': []})
+    users = get_user_model().objects.exclude(pk=request.user.pk).order_by('username')
+    return Response({'can_switch': True, 'users': list(users.values('id', 'username'))})
+
+
+@api_view(['GET'])
+@permission_classes([IsEmailAdmin])
 def settings_status(request):
     return Response({'provider': 'resend', 'api_configured': bool(settings.RESEND_API_KEY),
         'from_email_configured': bool(settings.RESEND_FROM_EMAIL), 'reply_to_configured': bool(settings.RESEND_REPLY_TO),

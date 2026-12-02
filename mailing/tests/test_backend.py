@@ -41,7 +41,7 @@ class BackendTests(BackendFixture, TestCase):
         self.assertEqual(self.client.get('/api/email/contacts/').status_code, 401)
         normal = User.objects.create_user('normal', password='pass')
         self.client.force_authenticate(normal)
-        self.assertEqual(self.client.post(self.endpoint('send')).status_code, 403)
+        self.assertEqual(self.client.post(self.endpoint('send')).status_code, 404)
         self.assertEqual(self.client.get('/api/email/settings/status/').status_code, 403)
 
     def test_jwt_login_refresh_and_management(self):
@@ -344,7 +344,8 @@ class BackendTests(BackendFixture, TestCase):
         template.save()
         self.campaign.refresh_from_db()
         self.assertEqual(self.campaign.subject, 'Template subject')
-        self.assertEqual(self.client.delete(f'/api/email/contacts/{self.contact.pk}/').status_code, 400)
+        self.assertEqual(self.client.delete(f'/api/email/contacts/{self.contact.pk}/').status_code, 204)
+        self.assertTrue(self.campaign.recipients.filter(contact=self.contact).exists())
 
     @override_settings(RESEND_API_KEY='fake-for-tests', DEBUG=False, EMAIL_ALLOWED_TEST_RECIPIENTS={'only@example.com'})
     @patch('resend.Emails.send', return_value={'id': 'production-test'})

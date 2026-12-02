@@ -12,11 +12,19 @@ class Timestamped(models.Model):
         abstract = True
         ordering = ['-id']
 
-class Contact(Timestamped):
+class WorkspaceRecord(Timestamped):
+    workspace = models.CharField(max_length=64, blank=True, default='', db_index=True)
+
+    class Meta(Timestamped.Meta):
+        abstract = True
+
+
+class Contact(WorkspaceRecord):
     STATUS = [(s, s) for s in ('active', 'unsubscribed', 'bounced', 'suppressed')]
     first_name = models.CharField(max_length=150, blank=True)
     last_name = models.CharField(max_length=150, blank=True)
-    email = models.EmailField(unique=True)
+    email = models.EmailField()
+    active_record = models.BooleanField(default=True, null=True, editable=False)
     company = models.CharField(max_length=255, blank=True, db_index=True)
     phone = models.CharField(max_length=50, blank=True)
     position = models.CharField(max_length=255, blank=True)
@@ -27,6 +35,11 @@ class Contact(Timestamped):
     last_email_opened_at = models.DateTimeField(null=True, blank=True)
     unsubscribed_at = models.DateTimeField(null=True, blank=True)
     bounced_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta(WorkspaceRecord.Meta):
+        constraints = [models.UniqueConstraint(
+            fields=['workspace', 'email', 'active_record'], name='unique_active_workspace_contact',
+        )]
 
     def clean(self):
         self.email = self.email.strip().lower()
@@ -40,12 +53,12 @@ class Contact(Timestamped):
             # or an administrator changes its display status back to active.
             reasons = {'unsubscribed': 'unsubscribe', 'bounced': 'hard_bounce', 'suppressed': 'manual'}
             if self.status in reasons:
-                Suppression.objects.get_or_create(email=self.email, defaults={'contact': self, 'reason': reasons[self.status]})
+                Suppression.objects.get_or_create(email=self.email, workspace=self.workspace, defaults={'contact': self, 'reason': reasons[self.status]})
 
     def __str__(self):
         return self.email
 
-class ContactList(Timestamped):
+class ContactList(WorkspaceRecord):
     name = models.CharField(max_length=255)
     description = models.TextField(blank=True)
     contacts = models.ManyToManyField(Contact, related_name='contact_lists', blank=True)
@@ -54,15 +67,19 @@ class ContactList(Timestamped):
 
 class Suppression(models.Model):
     contact = models.ForeignKey(Contact, null=True, blank=True, on_delete=models.SET_NULL)
-    email = models.EmailField(unique=True)
+    email = models.EmailField()
+    workspace = models.CharField(max_length=64, blank=True, default='')
     reason = models.CharField(max_length=20, choices=[(s, s) for s in ('unsubscribe', 'hard_bounce', 'complaint', 'manual', 'invalid')])
     created_at = models.DateTimeField(auto_now_add=True)
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['email', 'workspace'], name='unique_workspace_suppression')]
+
     def save(self, *args, **kwargs):
         self.email = self.email.strip().lower()
         validate_email(self.email)
         super().save(*args, **kwargs)
 
-class EmailTemplate(Timestamped):
+class EmailTemplate(WorkspaceRecord):
     name = models.CharField(max_length=255)
     subject = models.CharField(max_length=998)
     html_content = models.TextField(blank=True)
@@ -70,7 +87,8 @@ class EmailTemplate(Timestamped):
     def __str__(self):
         return self.name
 
-class Campaign(Timestamped):
+class Campaign(WorkspaceRecord):
+    archived = models.BooleanField(default=False, db_index=True, editable=False)
     STATUS = [(s, s) for s in ('draft', 'scheduled', 'queued', 'sending', 'completed', 'cancelled', 'failed')]
     name = models.CharField(max_length=255)
     subject = models.CharField(max_length=998, blank=True)

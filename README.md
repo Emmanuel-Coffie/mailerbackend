@@ -5,6 +5,34 @@ Redis brokers Celery work. The React/TypeScript frontend, Django Admin, and REST
 API support contact imports, lists, templates, preparation, test delivery,
 sending, scheduling, cancellation, suppression, and delivery history.
 
+## Workspaces and removal
+
+The web app opens each signed-in account in its own workspace. Staff can switch
+to another user's workspace or to **Legacy shared workspace** to manage
+records created before workspace isolation. The API accepts
+`?workspace=mine` for the caller's workspace. Staff may also use
+`?workspace=<user-id>` or `?workspace=legacy`. Requests without a workspace
+use the caller's workspace for regular accounts and the legacy workspace for
+staff to preserve existing API integrations.
+
+Removing a campaign hides it and cancels any remaining delivery. Removing a
+contact removes its list memberships and excludes the removed record from
+future delivery. Both operations retain the records needed for delivery history
+and unsubscribe links. Removing a list keeps its contacts and removes it from
+draft audiences. Scheduled and queued campaigns retain their prepared audience.
+
+Contact responses include `blacklisted`, and import previews and results
+include a `blacklisted` count. Existing suppressions, unsubscribes, and provider
+bounces or complaints apply across workspaces. Status changes made on a contact
+in a personal workspace create a suppression scoped to that workspace.
+
+Apply migration `0003_workspaces_and_removal` before releasing the matching web
+app. Back up the database before migrating and coordinate restarts of the web
+and Celery processes. After workspace use begins, reversing the migration can
+fail because the former schema requires globally unique contact emails. Use
+the pre-migration backup for a database rollback and account for any writes
+made after the backup.
+
 ## Project layout
 
 ```text
@@ -15,7 +43,7 @@ mailing/
   models.py             contacts, lists, campaigns, recipients, events, opt-outs
   admin.py              admin pages, CSV form, test email form, campaign actions
   serializers.py        input validation and API representations
-  views.py, urls.py      staff-only APIs and public unsubscribe
+  views.py, urls.py      workspace APIs and public unsubscribe
   services.py           preparation, CSV, provider integration, opt-outs
   tasks.py              campaign worker and minute scheduler
   webhooks.py           signature verification and event processing
@@ -251,14 +279,15 @@ three `svix-*` headers.
    **Schedule**. Use **Cancel** to stop future sends.
 7. Inspect recipients, events, suppressions and unsubscribes in read-only history
    views. Campaign counts appear in campaign detail. Delivery history is protected
-   from deletion; draft campaigns can be deleted through the API.
+   from deletion. Campaigns can be removed from the workspace through the API.
 
 The created superuser can use all admin operations. Other staff users can use
 all management APIs; standard Django model permissions govern their admin pages.
 
 ## REST API routes
 
-All paths use trailing slashes. Management routes require a user with `is_staff`.
+All paths use trailing slashes. Management routes require authentication.
+Workspace switching and provider status require `is_staff`.
 JWT and authenticated Django sessions are supported (sessions require CSRF for
 unsafe methods). For Postman use `Authorization: Bearer <access>`.
 
@@ -266,6 +295,7 @@ unsafe methods). For Postman use `Authorization: Bearer <access>`.
 POST   /api/auth/token/                    {username, password}
 POST   /api/auth/token/refresh/            {refresh}
 GET    /api/email/dashboard/
+GET    /api/email/workspaces/
 GET    /api/email/settings/status/
 
 GET,POST          /api/email/contacts/

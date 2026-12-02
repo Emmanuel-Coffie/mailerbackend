@@ -20,7 +20,7 @@ class ContactAdmin(admin.ModelAdmin):
     change_list_template = 'admin/mailing/contact_list.html'
     list_display = ['email', 'first_name', 'last_name', 'company', 'status']
     search_fields = ['email', 'first_name', 'last_name', 'company']
-    list_filter = ['status', 'contact_lists']
+    list_filter = ['workspace', 'active_record', 'status', 'contact_lists']
     readonly_fields = ['created_at', 'updated_at', 'last_email_sent_at', 'last_email_opened_at', 'unsubscribed_at', 'bounced_at']
 
     def get_urls(self):
@@ -34,7 +34,8 @@ class ContactAdmin(admin.ModelAdmin):
         if request.method == 'POST' and form.is_valid():
             try:
                 target = form.cleaned_data['contact_list']
-                result = import_contacts(form.cleaned_data['file'], target.pk if target else None)
+                result = import_contacts(form.cleaned_data['file'], target.pk if target else None,
+                                         workspace=target.workspace if target else '')
                 self.message_user(request, str(result))
                 return redirect('admin:mailing_contact_changelist')
             except ValidationError as exc:
@@ -52,7 +53,7 @@ class ContactListAdmin(admin.ModelAdmin):
 class SuppressionAdmin(admin.ModelAdmin):
     list_display = ['email', 'reason', 'created_at']
     search_fields = ['email']
-    list_filter = ['reason']
+    list_filter = ['workspace', 'reason']
     readonly_fields = ['created_at']
 
 @admin.register(EmailTemplate)
@@ -64,7 +65,7 @@ class TemplateAdmin(admin.ModelAdmin):
 class CampaignAdmin(admin.ModelAdmin):
     change_form_template = 'admin/mailing/campaign_form.html'
     list_display = ['name', 'status', 'scheduled_at', 'total_recipients', 'sent_count', 'failed_count']
-    list_filter = ['status']
+    list_filter = ['workspace', 'archived', 'status']
     search_fields = ['name', 'subject']
     filter_horizontal = ['contact_lists']
     actions = ['prepare', 'send', 'schedule', 'cancel']
@@ -91,7 +92,7 @@ class CampaignAdmin(admin.ModelAdmin):
             **self.admin_site.each_context(request), 'title': f'Send test: {campaign.name}', 'form': form, 'opts': self.model._meta})
 
     def get_readonly_fields(self, request, obj=None):
-        if obj and obj.status != 'draft':
+        if obj and (obj.archived or obj.status != 'draft'):
             return [f.name for f in self.model._meta.fields] + ['contact_lists']
         return self.readonly_fields
 

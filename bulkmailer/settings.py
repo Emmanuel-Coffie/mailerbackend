@@ -210,7 +210,7 @@ REST_FRAMEWORK = {
     ],
 
     "DEFAULT_PERMISSION_CLASSES": [
-        "mailing.permissions.IsEmailAdmin",
+        "rest_framework.permissions.IsAuthenticated",
     ],
 
     "DEFAULT_FILTER_BACKENDS": [

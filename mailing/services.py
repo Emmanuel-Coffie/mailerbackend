@@ -10,7 +10,6 @@ from django.conf import settings
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import validate_email
 from django.db import transaction
-from django.db.models import Q
 from django.utils import timezone
 from django.utils.html import strip_tags
 from rest_framework.exceptions import ValidationError
@@ -19,17 +18,15 @@ from .utils import VARIABLES, render_content
 
 logger = logging.getLogger('mailing')
 
-def blocked(email, contact=None):
+def blocked(email, contact=None, workspace=''):
     try:
         validate_email(email)
     except DjangoValidationError:
         return True
-    if contact and contact.status != 'active':
+    if contact and (contact.status != 'active' or not contact.active_record):
         return True
-    query = Q(email=email)
-    if contact:
-        query |= Q(contact=contact)
-    return Suppression.objects.filter(query).exists() or Contact.objects.filter(email=email).exclude(status='active').exists()
+    workspace = contact.workspace if contact else workspace
+    return Suppression.objects.filter(email=email, workspace__in=['', workspace]).exists()
 
 def refresh_counts(campaign_id):
     # Call under the campaign row lock when mutating delivery history.
@@ -42,11 +39,11 @@ def refresh_counts(campaign_id):
     return counts
 
 def require_draft(campaign):
-    if campaign.status != 'draft':
+    if campaign.archived or campaign.status != 'draft':
         raise ValidationError('Only draft campaigns may be edited or prepared.')
 
 def freeze_content(campaign):
-    if campaign.template:
+    if campaign.template and campaign.template.workspace == campaign.workspace:
         for field in ('subject', 'html_content', 'text_content'):
             if not getattr(campaign, field):
                 setattr(campaign, field, getattr(campaign.template, field))
@@ -67,7 +64,10 @@ def freeze_content(campaign):
 def prepare_campaign(campaign_id):
     campaign = Campaign.objects.select_for_update().get(pk=campaign_id)
     require_draft(campaign)
-    selected = Contact.objects.filter(contact_lists__in=campaign.contact_lists.all())
+    lists = campaign.contact_lists.filter(workspace=campaign.workspace)
+    selected = Contact.objects.filter(
+        contact_lists__in=lists, workspace=campaign.workspace, active_record=True,
+    )
     contacts = list(selected.distinct())
     report = {'selected': selected.count(), 'duplicates_removed': selected.count() - len(contacts),
               'unsubscribed_excluded': 0, 'bounced_excluded': 0, 'suppressed_excluded': 0,
@@ -134,14 +134,14 @@ def schedule_campaign(campaign_id, when):
 @transaction.atomic
 def cancel_campaign(campaign_id):
     campaign = Campaign.objects.select_for_update().get(pk=campaign_id)
-    if campaign.status in ('completed', 'failed'):
+    if campaign.archived or campaign.status in ('completed', 'failed'):
         raise ValidationError('A finished campaign cannot be cancelled.')
     campaign.status = 'cancelled'
     campaign.save(update_fields=['status', 'updated_at'])
     return campaign
 
 @transaction.atomic
-def import_contacts(upload, contact_list_id=None, group_by='auto', preview=False):
+def import_contacts(upload, contact_list_id=None, group_by='auto', preview=False, workspace=''):
     from .imports import read_contacts
     import re
     if group_by not in ('auto', 'group', 'company', 'position', 'sheet', 'none'):
@@ -149,7 +149,7 @@ def import_contacts(upload, contact_list_id=None, group_by='auto', preview=False
     target = None
     if contact_list_id:
         try:
-            target = ContactList.objects.get(pk=int(contact_list_id))
+            target = ContactList.objects.get(pk=int(contact_list_id), workspace=workspace)
         except (ValueError, TypeError, ContactList.DoesNotExist):
             raise ValidationError('Invalid contact_list_id.')
     rows, detected = read_contacts(upload)
@@ -161,7 +161,7 @@ def import_contacts(upload, contact_list_id=None, group_by='auto', preview=False
         values = {field: row.get(field, '') for field in ('email', 'first_name', 'last_name', 'company', 'phone', 'position')}
         values['email'] = values['email'].lower()
         try:
-            Contact(**values, source='spreadsheet').full_clean(validate_unique=False)
+            Contact(**values, source='spreadsheet').full_clean(validate_unique=False, validate_constraints=False)
         except DjangoValidationError:
             counts['invalid'] += 1
             if len(errors) < 20:
@@ -185,15 +185,20 @@ def import_contacts(upload, contact_list_id=None, group_by='auto', preview=False
         if len(groups) > 200:
             raise ValidationError('This import would create more than 200 groups. Choose another grouping option.')
         prepared.append((values, names, duplicate))
-    existing = set(Contact.objects.filter(email__in=seen).values_list('email', flat=True))
+    contacts = Contact.objects.filter(workspace=workspace, active_record=True)
+    existing = set(contacts.filter(email__in=seen).values_list('email', flat=True))
+    blacklisted = set(Suppression.objects.filter(
+        email__in=seen, workspace__in=['', workspace],
+    ).values_list('email', flat=True))
+    counts['blacklisted'] = len(blacklisted)
     counts['existing'] = len(existing)
     counts['imported'] = len(seen - existing)
     if not preview:
         group_objects = {}
         for name in groups:
-            group_objects[name] = ContactList.objects.filter(name__iexact=name).order_by('id').first() or ContactList.objects.create(name=name, description='Created from a contact import')
+            group_objects[name] = ContactList.objects.filter(workspace=workspace, name__iexact=name).order_by('id').first() or ContactList.objects.create(workspace=workspace, name=name, description='Created from a contact import')
         for values, names, duplicate in prepared:
-            contact, _ = Contact.objects.get_or_create(email=values['email'], defaults={**{k: v for k, v in values.items() if k != 'email'}, 'source': 'spreadsheet'})
+            contact, _ = Contact.objects.get_or_create(workspace=workspace, active_record=True, email=values['email'], defaults={**{k: v for k, v in values.items() if k != 'email'}, 'source': 'spreadsheet'})
             if target:
                 target.contacts.add(contact)
             for name in names:
@@ -282,7 +287,11 @@ def build_payload(campaign, email, data, unsubscribe_url=None):
 
 def test_campaign(campaign, address):
     """Resolve defaults in memory only: test delivery never changes campaign history."""
-    if campaign.template:
+    if campaign.archived:
+        raise ValidationError('This campaign has been removed.')
+    if blocked(address.lower(), workspace=campaign.workspace):
+        raise DeliveryError('Recipient is blacklisted.')
+    if campaign.template and campaign.template.workspace == campaign.workspace:
         for field in ('subject', 'html_content', 'text_content'):
             setattr(campaign, field, getattr(campaign, field) or getattr(campaign.template, field))
     campaign.from_email = campaign.from_email or settings.RESEND_FROM_EMAIL
