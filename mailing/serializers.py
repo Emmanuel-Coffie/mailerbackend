@@ -13,6 +13,7 @@ class WorkspaceSerializer(serializers.ModelSerializer):
         fields.pop('archived', None)
         fields.pop('merged_into', None)
         fields.pop('template_copied', None)
+        fields.pop('sender_signature', None)
         workspace = self.context.get('workspace', '')
         for name in ('contacts', 'contact_lists', 'template'):
             if name in fields:

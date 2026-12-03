@@ -75,6 +75,16 @@ superusers or accounts with additional Django permissions.
 Apply migration 0006 before deploying the matching frontend. Set FRONTEND_URL
 to the public Mailer origin so that invitation links go to the correct app.
 
+## Workspace sender identity
+
+Each workspace can save a default display name and plain-text email signature
+under **Settings > Sender identity**. Campaigns can override the display name
+or turn off the signature. Test emails use the current draft and workspace
+defaults. Sending or scheduling saves the resolved sender and signature on the
+campaign so later settings changes do not affect an existing delivery.
+
+Apply migration 0007 before deploying the matching frontend.
+
 ## Project layout
 
 ```text

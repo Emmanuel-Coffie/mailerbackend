@@ -13,7 +13,7 @@ from django.db import transaction
 from django.utils import timezone
 from django.utils.html import strip_tags
 from rest_framework.exceptions import ValidationError
-from .models import Campaign, CampaignRecipient, Contact, ContactList, Suppression, Unsubscribe
+from .models import Campaign, CampaignRecipient, Contact, ContactList, Suppression, Unsubscribe, WorkspaceSender
 from .utils import VARIABLES, render_content
 
 logger = logging.getLogger('mailing')
@@ -42,15 +42,22 @@ def require_draft(campaign):
     if campaign.archived or campaign.status != 'draft':
         raise ValidationError('Only draft campaigns may be edited or prepared.')
 
+def apply_sender_defaults(campaign):
+    sender = WorkspaceSender.objects.filter(workspace=campaign.workspace).first()
+    workspace_name = sender.from_name if sender else ''
+    campaign.from_name = campaign.from_name or workspace_name or settings.RESEND_FROM_NAME
+    campaign.from_email = campaign.from_email or settings.RESEND_FROM_EMAIL
+    campaign.reply_to = campaign.reply_to or settings.RESEND_REPLY_TO
+    campaign.sender_signature = sender.signature if sender and campaign.include_signature else ''
+
+
 def freeze_content(campaign):
     if (not campaign.template_copied and campaign.template
             and (campaign.template.shared or campaign.template.workspace == campaign.workspace)):
         for field in ('subject', 'html_content', 'text_content'):
             if not getattr(campaign, field):
                 setattr(campaign, field, getattr(campaign.template, field))
-    campaign.from_email = campaign.from_email or settings.RESEND_FROM_EMAIL
-    campaign.from_name = campaign.from_name or settings.RESEND_FROM_NAME
-    campaign.reply_to = campaign.reply_to or settings.RESEND_REPLY_TO
+    apply_sender_defaults(campaign)
     if not campaign.subject or not (campaign.html_content or campaign.text_content):
         raise ValidationError('A subject and HTML or text content are required.')
     try:
@@ -267,6 +274,33 @@ def build_payload(campaign, email, data, unsubscribe_url=None):
     html = re.sub(marker, lambda _: escape(destination, quote=True), html)
     text = re.sub(marker, lambda _: destination, text)
     content = render_content(campaign.subject, html, text, data)
+    if campaign.sender_signature:
+        if not content['html']:
+            content['html'] = '<div style="white-space:pre-wrap">' + escape(content['text']) + '</div>'
+        if not content['text']:
+            content['text'] = unescape(strip_tags(content['html']))
+        signature_html = (
+            '<div style="margin:24px auto;padding:0 24px;max-width:552px;'
+            'font:14px/1.55 Arial,sans-serif;color:#203438">'
+            + '<br>'.join(escape(line) for line in campaign.sender_signature.splitlines())
+            + '</div>'
+        )
+        delivered_html = content['html']
+        link_offset = delivered_html.rfind('href="' + escape(destination, quote=True) + '"')
+        footer_row = delivered_html.rfind('<tr><td class="email-cell"', 0, link_offset) if has_html_link else -1
+        if footer_row >= 0:
+            row = '<tr><td>' + signature_html + '</td></tr>'
+            content['html'] = delivered_html[:footer_row] + row + delivered_html[footer_row:]
+        else:
+            body_end = re.search(r'</body\s*>', delivered_html, flags=re.IGNORECASE)
+            split = body_end.start() if body_end else len(delivered_html)
+            content['html'] = delivered_html[:split] + signature_html + delivered_html[split:]
+        signature_text = '\n\n' + campaign.sender_signature
+        footer_text = '\n\nUnsubscribe: ' + destination
+        if has_text_link and content['text'].endswith(footer_text):
+            content['text'] = content['text'][:-len(footer_text)] + signature_text + footer_text
+        else:
+            content['text'] += signature_text
     if unsubscribe_url:
         if not content['html']:
             content['html'] = '<div style="white-space: pre-wrap">' + escape(content['text']) + '</div>'
@@ -300,9 +334,8 @@ def test_campaign(campaign, address):
             and (campaign.template.shared or campaign.template.workspace == campaign.workspace)):
         for field in ('subject', 'html_content', 'text_content'):
             setattr(campaign, field, getattr(campaign, field) or getattr(campaign.template, field))
-    campaign.from_email = campaign.from_email or settings.RESEND_FROM_EMAIL
-    campaign.from_name = campaign.from_name or settings.RESEND_FROM_NAME
-    campaign.reply_to = campaign.reply_to or settings.RESEND_REPLY_TO
+    if campaign.status == 'draft':
+        apply_sender_defaults(campaign)
     if not campaign.subject or not (campaign.html_content or campaign.text_content) or not campaign.from_email:
         raise ValidationError('Configure campaign content and sender first.')
     return EmailService().send_test_email(campaign, address.lower(), 'test-' + uuid.uuid4().hex)

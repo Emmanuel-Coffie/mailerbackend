@@ -91,6 +91,12 @@ class EmailTemplate(WorkspaceRecord):
     def __str__(self):
         return self.name
 
+class WorkspaceSender(models.Model):
+    workspace = models.CharField(max_length=64, unique=True, blank=True)
+    from_name = models.CharField(max_length=255, blank=True)
+    signature = models.TextField(blank=True)
+
+
 class Campaign(WorkspaceRecord):
     archived = models.BooleanField(default=False, db_index=True, editable=False)
     STATUS = [(s, s) for s in ('draft', 'scheduled', 'queued', 'sending', 'completed', 'cancelled', 'failed')]
@@ -103,6 +109,8 @@ class Campaign(WorkspaceRecord):
     excluded_emails = models.JSONField(default=list, blank=True)
     template_copied = models.BooleanField(default=False, editable=False)
     from_name = models.CharField(max_length=255, blank=True)
+    include_signature = models.BooleanField(default=True)
+    sender_signature = models.TextField(blank=True, editable=False)
     from_email = models.EmailField(blank=True)
     reply_to = models.EmailField(blank=True)
     status = models.CharField(max_length=20, choices=STATUS, default='draft', db_index=True)
