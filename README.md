@@ -56,6 +56,25 @@ the migration. Resume the web service, worker and scheduler on the same version
 before updating the frontend. Migration 0005 has no automatic reversal. Restore
 from the backup if the merge needs to be rolled back.
 
+## Team account management
+
+An existing Mailer admin can open **Team > Users**, create an invitation, and
+share the username and private link with the new user. Invitations are valid
+for 48 hours and can be used once. Replacing an invitation invalidates the
+old link. Mailer stores only the token hash and leaves delivery of the link to
+the administrator. The invitee sets their own password before signing in.
+
+Mailer admins can assign Campaign user, Audience manager, or Mailer admin.
+They can deactivate accounts from Mailer. Deactivation revokes pending links
+and blocks sign-in and authenticated access while retaining workspace records.
+Campaigns that are already scheduled or queued continue according to their
+existing state. Admins can cancel those campaigns separately in the user's
+workspace. Use Django Admin for initial setup, recovery, and managing
+superusers or accounts with additional Django permissions.
+
+Apply migration 0006 before deploying the matching frontend. Set FRONTEND_URL
+to the public Mailer origin so that invitation links go to the correct app.
+
 ## Project layout
 
 ```text

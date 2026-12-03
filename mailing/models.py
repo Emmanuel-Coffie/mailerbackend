@@ -1,4 +1,5 @@
 import secrets
+from django.conf import settings
 from django.db import models, transaction
 from django.core.validators import validate_email
 
@@ -173,3 +174,8 @@ class Unsubscribe(models.Model):
     campaign_recipient = models.OneToOneField(CampaignRecipient, on_delete=models.PROTECT)
     token = models.CharField(max_length=64, unique=True)
     created_at = models.DateTimeField(auto_now_add=True)
+
+class TeamInvitation(models.Model):
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    token_hash = models.CharField(max_length=64, unique=True)
+    expires_at = models.DateTimeField()
