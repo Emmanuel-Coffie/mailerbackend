@@ -109,6 +109,17 @@ class ReplyTrackingTests(BackendFixture, TestCase):
         send.assert_called_once()
         self.assertEqual(send.call_args.args[0]['reply_to'], 'one@example.com')
 
+    @patch('mailing.replies.MAX_FORWARDS_FROM_RECIPIENT', 2)
+    def test_forwards_from_recipient_address_are_capped_too(self):
+        recipient = self.queued()
+        sends = []
+        for n in range(3):
+            event, _ = self.received(reply_address(recipient), event_id=f'own-event-{n}', email_id=f'own-{n}')
+            _, send = self.run_reply(event)
+            sends.append(send.called)
+        self.assertEqual(sends, [True, True, False])
+        self.assertEqual(CampaignReply.objects.count(), 3)
+
     def test_auto_reply_is_stored_but_not_counted_or_forwarded(self):
         recipient = self.queued()
         event, _ = self.received(reply_address(recipient))

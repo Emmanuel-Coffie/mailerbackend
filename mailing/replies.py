@@ -22,7 +22,10 @@ logger = logging.getLogger('mailing')
 
 MAX_STORED_TEXT = 20000
 # Anyone holding a recipient's reply address can mail it, so cap how many copies one address forwards.
+# Mail whose From is the recipient gets its own, larger allowance: other senders cannot use it up, and
+# because From can be forged it is still finite.
 MAX_FORWARDS_PER_RECIPIENT = 10
+MAX_FORWARDS_FROM_RECIPIENT = 50
 AUTO_SUBJECT = re.compile(r'^\s*(automatic reply|auto(matic)?[- ]?reply|out of (the )?office|autosvar|abwesenheit)\b', re.I)
 
 def is_auto_reply(headers, subject):
@@ -65,15 +68,17 @@ def sender_is_recipient(sender, recipient):
     return bool(sender) and sender.strip().lower() == recipient.email.strip().lower()
 
 def forward_allowed(reply):
-    """Replies from the recipient's own address always forward; the cap only limits other senders,
-    so forged mail cannot use up the allowance and hide genuine replies."""
+    """Separate caps for mail from the recipient's address and from anyone else, so mail from other
+    senders cannot use up the allowance that genuine replies rely on."""
     recipient = reply.campaign_recipient
-    if sender_is_recipient(reply.from_email, recipient):
-        return True
-    forwarded = (CampaignReply.objects
-                 .filter(campaign_recipient_id=recipient.pk, forwarded_at__isnull=False)
-                 .exclude(pk=reply.pk).exclude(from_email__iexact=recipient.email.strip()).count())
-    return forwarded < MAX_FORWARDS_PER_RECIPIENT
+    # Both caps are finite, so at most their sum of rows exists; classify them with the same
+    # comparison used for the new reply rather than a database collation.
+    earlier = (CampaignReply.objects
+               .filter(campaign_recipient_id=recipient.pk, forwarded_at__isnull=False)
+               .exclude(pk=reply.pk).values_list('from_email', flat=True))
+    own = sender_is_recipient(reply.from_email, recipient)
+    same_kind = sum(1 for sender in earlier if sender_is_recipient(sender, recipient) == own)
+    return same_kind < (MAX_FORWARDS_FROM_RECIPIENT if own else MAX_FORWARDS_PER_RECIPIENT)
 
 def forward_reply(reply, campaign, sender):
     recipient = reply.campaign_recipient
