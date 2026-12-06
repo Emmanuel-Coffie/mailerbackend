@@ -4,7 +4,7 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 from svix.webhooks import Webhook
 from mailing.models import CampaignReply, EmailEvent
-from mailing.replies import is_auto_reply, process_reply
+from mailing.replies import MAX_FORWARDS_PER_RECIPIENT, is_auto_reply, process_reply
 from mailing.services import recipient_id_for_reply_address, reply_address
 from mailing.tasks import send_campaign
 from mailing.tests.test_backend import WEBHOOK_SECRET, BackendFixture
@@ -32,8 +32,8 @@ class ReplyTrackingTests(BackendFixture, TestCase):
         self.assertEqual(response.status_code, 200)
         return EmailEvent.objects.get(provider_event_id=event_id), delay
 
-    def run_reply(self, event, headers=None, subject='Re: Hello Ada'):
-        message = {'from': 'Ada <one@example.com>', 'subject': subject, 'text': 'Yes, send the proposal.',
+    def run_reply(self, event, headers=None, subject='Re: Hello Ada', sender='Ada <one@example.com>'):
+        message = {'from': sender, 'subject': subject, 'text': 'Yes, send the proposal.',
                    'html': None, 'headers': headers or {}}
         with patch('resend.Emails.Receiving.get', return_value=message) as get, \
              patch('resend.Emails.send', return_value={'id': 'forward-1'}) as send:
@@ -85,6 +85,24 @@ class ReplyTrackingTests(BackendFixture, TestCase):
         get, send = self.run_reply(event)
         send.assert_not_called()
         self.assertEqual(CampaignReply.objects.count(), 1)
+
+    def test_reply_from_other_address_is_flagged_without_reply_to(self):
+        recipient = self.queued()
+        event, _ = self.received(reply_address(recipient))
+        _, send = self.run_reply(event, sender='Boss <ceo@attacker.example>')
+        forwarded = send.call_args.args[0]
+        self.assertNotIn('reply_to', forwarded)
+        self.assertTrue(forwarded['text'].startswith('Caution: this message was sent from ceo@attacker.example'))
+        self.assertEqual(CampaignReply.objects.get().from_email, 'ceo@attacker.example')
+
+    def test_forwards_per_recipient_are_capped(self):
+        recipient = self.queued()
+        for n in range(MAX_FORWARDS_PER_RECIPIENT + 1):
+            event, _ = self.received(reply_address(recipient), event_id=f'inbound-event-{n}', email_id=f'inbound-{n}')
+            _, send = self.run_reply(event)
+        send.assert_not_called()
+        self.assertEqual(CampaignReply.objects.count(), MAX_FORWARDS_PER_RECIPIENT + 1)
+        self.assertEqual(CampaignReply.objects.filter(forwarded_at__isnull=False).count(), MAX_FORWARDS_PER_RECIPIENT)
 
     def test_auto_reply_is_stored_but_not_counted_or_forwarded(self):
         recipient = self.queued()

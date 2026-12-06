@@ -21,6 +21,8 @@ from .services import DeliveryError, EmailService, recipient_id_for_reply_addres
 logger = logging.getLogger('mailing')
 
 MAX_STORED_TEXT = 20000
+# Anyone holding a recipient's reply address can mail it, so cap how many copies one address forwards.
+MAX_FORWARDS_PER_RECIPIENT = 10
 AUTO_SUBJECT = re.compile(r'^\s*(automatic reply|auto(matic)?[- ]?reply|out of (the )?office|autosvar|abwesenheit)\b', re.I)
 
 def is_auto_reply(headers, subject):
@@ -54,18 +56,36 @@ def forward_target(campaign):
         return None  # Never forward into the tracked domain itself.
     return target
 
+def sender_is_recipient(sender, recipient):
+    """True when the From address is the address the campaign was sent to.
+
+    From headers can be forged, so this is a hint, not proof; it only decides whether the
+    forwarded copy offers a one-click reply to that address.
+    """
+    return bool(sender) and sender.strip().lower() == recipient.email.strip().lower()
+
+def forward_allowed(reply):
+    forwarded = CampaignReply.objects.filter(
+        campaign_recipient_id=reply.campaign_recipient_id, forwarded_at__isnull=False).exclude(pk=reply.pk).count()
+    return forwarded < MAX_FORWARDS_PER_RECIPIENT
+
 def forward_reply(reply, campaign, sender):
     recipient = reply.campaign_recipient
     name = f'{recipient.first_name} {recipient.last_name}'.strip() or recipient.email
-    body = (f'{name} <{recipient.email}> replied to the campaign "{campaign.name}".\n'
-            f'From: {reply.from_email}\nSubject: {reply.subject}\n\n{reply.text_content}')
+    matches = sender_is_recipient(sender, recipient)
+    notice = ('' if matches else
+              f'Caution: this message was sent from {sender or "an unknown address"}, not from {recipient.email}. '
+              'The sender is not verified, so check it before acting on the message or replying.\n\n')
+    body = (f'{notice}{name} <{recipient.email}> replied to the campaign "{campaign.name}".\n'
+            f'From: {reply.from_email}\nSubject: {reply.subject}\n\n'
+            f'--- Message from an external sender ---\n{reply.text_content}')
     params = {
         'from': formataddr((campaign.from_name, campaign.from_email)),
         'to': [forward_target(campaign)],
         'subject': f'Reply from {name}: {reply.subject}'[:998],
         'text': body,
     }
-    if sender:
+    if matches:
         params['reply_to'] = sender
     EmailService().send_email(params, f'campaign-reply-forward-{reply.pk}')
 
@@ -107,6 +127,9 @@ def process_reply(self, event_id):
 
     if reply.forwarded_at or auto or not forward_target(campaign):
         return
+    if not forward_allowed(reply):
+        logger.warning('reply forward skipped reply=%s reason=recipient-forward-limit', reply.pk)
+        return
     try:
         forward_reply(reply, campaign, sender)
     except DeliveryError as exc:
@@ -121,7 +144,7 @@ def process_reply(self, event_id):
 def forward_pending_reply(self, reply_id):
     reply = CampaignReply.objects.select_related('campaign_recipient__campaign').get(pk=reply_id)
     campaign = reply.campaign_recipient.campaign
-    if reply.forwarded_at or not forward_target(campaign):
+    if reply.forwarded_at or not forward_target(campaign) or not forward_allowed(reply):
         return
     try:
         forward_reply(reply, campaign, reply.from_email)
