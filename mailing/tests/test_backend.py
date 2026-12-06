@@ -226,6 +226,28 @@ class BackendTests(BackendFixture, TestCase):
         self.assertEqual(prepare_campaign(future.pk)['eligible'], 0)
         self.assertEqual(self.client.get('/api/email/unsubscribe/invalid/').status_code, 404)
 
+    def test_recipients_filter_by_engagement(self):
+        reader = Contact.objects.create(email='two@example.com', first_name='Grace')
+        self.list.contacts.add(reader)
+        with self.captureOnCommitCallbacks(execute=True), patch('mailing.tasks.send_campaign.delay'):
+            queue_campaign(self.campaign.pk)
+        leaver = self.campaign.recipients.get(contact=self.contact)
+        self.campaign.recipients.filter(contact=reader).update(opened_at=timezone.now())
+        self.client.post(f'/api/email/unsubscribe/{leaver.unsubscribe_token}/')
+
+        def emails(engagement):
+            response = self.client.get(self.endpoint('recipients'), {'engagement': engagement})
+            self.assertEqual(response.status_code, 200)
+            return [row['email'] for row in response.data['results']]
+
+        self.assertEqual(emails('unsubscribed'), ['one@example.com'])
+        self.assertEqual(emails('opened'), ['two@example.com'])
+        self.assertEqual(emails('clicked'), [])
+        rows = {row['email']: row for row in self.client.get(self.endpoint('recipients')).data['results']}
+        self.assertIsNotNone(rows['one@example.com']['unsubscribed_at'])
+        self.assertIsNone(rows['two@example.com']['unsubscribed_at'])
+        self.assertEqual(self.client.get(self.endpoint('recipients'), {'engagement': 'bogus'}).status_code, 400)
+
     @patch('resend.Emails.send')
     def test_cancellation(self, send):
         self.queued()

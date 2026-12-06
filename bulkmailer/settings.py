@@ -331,6 +331,12 @@ RESEND_REPLY_TO = os.getenv(
     "",
 )
 
+# Subdomain whose MX record points at Resend receiving, e.g. replies.example.com.
+# When set, each campaign email gets a personal reply-to address on this domain so
+# replies can be matched to recipients. Leave empty to keep replies going to the
+# campaign's normal reply-to address.
+RESEND_REPLY_DOMAIN = os.getenv("RESEND_REPLY_DOMAIN", "").strip().lower()
+
 
 # ---------------------------------------------------------
 # Email campaign settings

@@ -5,7 +5,7 @@ from django.shortcuts import redirect, get_object_or_404
 from django.template.response import TemplateResponse
 from django.db import transaction
 from rest_framework.exceptions import ValidationError
-from .models import Contact, ContactList, Suppression, EmailTemplate, Campaign, CampaignRecipient, EmailEvent, Unsubscribe
+from .models import Contact, ContactList, Suppression, EmailTemplate, Campaign, CampaignRecipient, CampaignReply, EmailEvent, Unsubscribe
 from .services import prepare_campaign, queue_campaign, cancel_campaign, schedule_campaign, import_contacts, test_campaign, DeliveryError
 
 class CSVImportForm(forms.Form):
@@ -70,7 +70,7 @@ class CampaignAdmin(admin.ModelAdmin):
     filter_horizontal = ['contact_lists']
     actions = ['prepare', 'send', 'schedule', 'cancel']
     readonly_fields = ['status', 'started_at', 'completed_at', 'created_at', 'updated_at',
-        'total_recipients', 'sent_count', 'delivered_count', 'bounced_count', 'failed_count', 'opened_count', 'clicked_count', 'unsubscribed_count']
+        'total_recipients', 'sent_count', 'delivered_count', 'bounced_count', 'failed_count', 'opened_count', 'clicked_count', 'unsubscribed_count', 'replied_count']
 
     def get_urls(self):
         return [path('<int:pk>/test-email/', self.admin_site.admin_view(self.test_email), name='mailing_campaign_test')] + super().get_urls()
@@ -157,3 +157,9 @@ class EventAdmin(HistoryAdmin):
 class UnsubscribeAdmin(HistoryAdmin):
     list_display = ['contact', 'campaign', 'created_at']
     search_fields = ['contact__email']
+
+@admin.register(CampaignReply)
+class ReplyAdmin(HistoryAdmin):
+    list_display = ['campaign_recipient', 'from_email', 'subject', 'auto_reply', 'received_at', 'forwarded_at']
+    search_fields = ['from_email', 'subject', 'campaign_recipient__email']
+    list_filter = ['auto_reply']

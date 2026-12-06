@@ -6,8 +6,9 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 from .models import Campaign, CampaignRecipient, Contact, EmailEvent
-from .services import EmailService, DeliveryError, blocked, build_payload, refresh_counts, publish_campaign
+from .services import EmailService, DeliveryError, blocked, build_payload, refresh_counts, publish_campaign, reply_address
 from .utils import VARIABLES
+from .replies import forward_pending_reply, process_reply  # noqa: F401 - registers reply tasks with Celery autodiscovery
 
 logger = logging.getLogger('mailing')
 
@@ -25,7 +26,8 @@ def deliver_recipient(campaign_id, recipient_id):
             return max(1, int((recipient.next_attempt_at - timezone.now()).total_seconds()))
         if not recipient.delivery_payload:
             url = f'{settings.BACKEND_URL}/api/email/unsubscribe/{recipient.unsubscribe_token}/'
-            recipient.delivery_payload = build_payload(campaign, recipient.email, {key: getattr(recipient, key) for key in VARIABLES}, url)
+            recipient.delivery_payload = build_payload(campaign, recipient.email, {key: getattr(recipient, key) for key in VARIABLES}, url,
+                                                       reply_to=reply_address(recipient))
             recipient.first_attempt_at = timezone.now()
             recipient.save(update_fields=['delivery_payload', 'first_attempt_at', 'updated_at'])
 

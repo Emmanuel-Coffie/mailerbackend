@@ -1,6 +1,6 @@
 from django.db.models import Q
 from rest_framework import serializers
-from .models import Contact, ContactList, EmailTemplate, Campaign, CampaignRecipient
+from .models import Contact, ContactList, EmailTemplate, Campaign, CampaignRecipient, CampaignReply
 
 from .services import blocked
 
@@ -102,7 +102,7 @@ class CampaignSerializer(WorkspaceSerializer):
         fields = '__all__'
         read_only_fields = ['status', 'scheduled_at', 'started_at', 'completed_at', 'total_recipients',
             'sent_count', 'delivered_count', 'bounced_count', 'failed_count', 'opened_count',
-            'clicked_count', 'unsubscribed_count', 'created_at', 'updated_at']
+            'clicked_count', 'unsubscribed_count', 'replied_count', 'created_at', 'updated_at']
 
     def validate(self, attrs):
         for field in ('subject', 'from_name'):
@@ -111,9 +111,30 @@ class CampaignSerializer(WorkspaceSerializer):
         return attrs
 
 class RecipientSerializer(serializers.ModelSerializer):
+    unsubscribed_at = serializers.SerializerMethodField()
+
+    def get_unsubscribed_at(self, recipient):
+        unsubscribe = getattr(recipient, 'unsubscribe', None)
+        return serializers.DateTimeField().to_representation(unsubscribe.created_at) if unsubscribe else None
+
     class Meta:
         model = CampaignRecipient
         exclude = ['delivery_payload', 'unsubscribe_token']
+
+class ReplySerializer(serializers.ModelSerializer):
+    recipient_email = serializers.CharField(source='campaign_recipient.email', read_only=True)
+    recipient_name = serializers.SerializerMethodField()
+    recipient_company = serializers.CharField(source='campaign_recipient.company', read_only=True)
+
+    def get_recipient_name(self, reply):
+        recipient = reply.campaign_recipient
+        return f'{recipient.first_name} {recipient.last_name}'.strip()
+
+    class Meta:
+        model = CampaignReply
+        fields = ['id', 'campaign_recipient', 'recipient_email', 'recipient_name', 'recipient_company', 'from_email',
+                  'subject', 'text_content', 'auto_reply', 'received_at', 'forwarded_at']
+        read_only_fields = fields
 
 class ContactIDsSerializer(serializers.Serializer):
     contact_ids = serializers.PrimaryKeyRelatedField(queryset=Contact.objects.all(), many=True, allow_empty=False)

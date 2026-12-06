@@ -206,6 +206,9 @@ Every supported application variable is in `.env.example`:
 - `RESEND_FROM_EMAIL`: valid address at your verified sending domain.
 - `RESEND_FROM_NAME`: optional sender display name.
 - `RESEND_REPLY_TO`: optional reply address.
+- `RESEND_REPLY_DOMAIN`: optional subdomain that receives replies through Resend,
+  for example `replies.example.com`. Empty disables reply tracking. See
+  [Reply tracking](#reply-tracking).
 - `FRONTEND_URL`: allowed frontend origin, default `http://localhost:5173`.
 - `BACKEND_URL`: public backend base URL used in unsubscribe links; default
   `http://localhost:8000`. Use an externally reachable HTTPS URL in production.
@@ -314,6 +317,48 @@ are hard-coded. `reply_to` is passed as an address string. Signatures are verifi
 with the officially supported Svix library against the raw request body and all
 three `svix-*` headers.
 
+## Reply tracking
+
+When `RESEND_REPLY_DOMAIN` is set, every campaign email gets a personal reply-to
+address such as `reply+123-<signature>@replies.example.com`. The number
+identifies the campaign recipient. The signature is an HMAC over that number
+keyed with `SECRET_KEY`, so addresses cannot be guessed or altered. Rotating
+`SECRET_KEY` invalidates the reply addresses of emails already sent. Test emails
+keep the campaign's normal reply-to address.
+
+When a reply arrives, Resend sends an `email.received` webhook. The web process
+stores the event and the Celery worker:
+
+1. matches the address to the recipient (unknown or forged addresses are ignored);
+2. fetches the message with `resend.Emails.Receiving.get` and stores the sender,
+   subject and plain text (up to 20,000 characters, no HTML or attachments);
+3. marks the recipient as replied, unless the message is an automatic reply
+   (`Auto-Submitted`, `X-Autoreply`, `X-Autorespond`, auto/bulk `Precedence`, or an
+   "Out of office"/"Automatic reply" subject); automatic replies are stored but
+   neither counted nor forwarded;
+4. forwards a plain-text copy to the campaign reply-to address (falling back to
+   `RESEND_REPLY_TO`, then the sender address), with `reply_to` set to the person
+   who replied, so you can answer from your normal inbox.
+
+Setup:
+
+1. In Resend, enable receiving for a subdomain you do not use for other mail
+   (for example `replies.greenhaulsolution.com`) and add the MX record Resend
+   shows at your DNS provider. Your main domain's mailboxes are unaffected.
+2. Add `email.received` to the events of the webhook from
+   [Resend setup](#resend-setup-manual).
+3. Set `RESEND_REPLY_DOMAIN` to that subdomain, run `python manage.py migrate`
+   (migration `0008_campaign_replies`), and restart the web, worker and scheduler
+   processes.
+4. Send a test campaign to yourself, reply to it, and check the campaign's
+   Replies panel and your reply-to inbox.
+
+Only emails prepared for sending after the setting is enabled carry the personal
+address. Replies to earlier emails go to the old reply-to address as before.
+Receiving documentation:
+[introduction](https://resend.com/docs/dashboard/receiving/introduction) and
+[webhook](https://resend.com/docs/dashboard/receiving/create-receiving-webhook).
+
 ## Admin workflow
 
 1. Create a contact list under Mailing → Contact lists.
@@ -369,7 +414,8 @@ POST   /api/email/campaigns/<id>/send/
 POST   /api/email/campaigns/<id>/schedule/  {scheduled_at: "2026-10-05T09:00:00Z"}
 POST   /api/email/campaigns/<id>/cancel/
 GET    /api/email/campaigns/<id>/analytics/
-GET    /api/email/campaigns/<id>/recipients/
+GET    /api/email/campaigns/<id>/recipients/  ?engagement=opened|clicked|replied|unsubscribed
+GET    /api/email/campaigns/<id>/replies/     ?include_auto=true to include automatic replies
 
 GET,POST /api/email/unsubscribe/<token>/   public, opaque token, repeat-safe
 POST     /api/email/webhooks/resend/       public, requires valid Svix signature

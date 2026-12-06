@@ -10,9 +10,9 @@ from rest_framework.decorators import action, api_view, authentication_classes, 
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
-from .models import Contact, ContactList, Campaign, EmailTemplate, CampaignRecipient, CampaignAttachment, Suppression
+from .models import Contact, ContactList, Campaign, EmailTemplate, CampaignRecipient, CampaignAttachment, CampaignReply, Suppression
 from .serializers import (ContactSerializer, ContactListSerializer, CampaignSerializer, EmailTemplateSerializer,
-                          RecipientSerializer, ContactIDsSerializer, ScheduleSerializer, TestEmailSerializer)
+                          RecipientSerializer, ReplySerializer, ContactIDsSerializer, ScheduleSerializer, TestEmailSerializer)
 from .services import (prepare_campaign, queue_campaign, schedule_campaign, cancel_campaign, import_contacts,
                        require_draft, unsubscribe_recipient, test_campaign, DeliveryError)
 from .utils import render_content
@@ -236,22 +236,37 @@ class CampaignViewSet(WorkspaceViewSet):
 
     @action(detail=True)
     def recipients(self, request, pk=None):
-        recipients = self.get_object().recipients.all()
+        recipients = self.get_object().recipients.select_related('unsubscribe')
         for field in ('status', 'email', 'company'):
             if request.query_params.get(field):
                 recipients = recipients.filter(**{field: request.query_params[field]})
+        engagement = request.query_params.get('engagement')
+        engagement_filters = {'opened': {'opened_at__isnull': False}, 'clicked': {'clicked_at__isnull': False},
+                              'unsubscribed': {'unsubscribe__isnull': False}, 'replied': {'replied_at__isnull': False}}
+        if engagement:
+            if engagement not in engagement_filters:
+                raise ValidationError({'engagement': 'Use opened, clicked, replied or unsubscribed.'})
+            recipients = recipients.filter(**engagement_filters[engagement])
         if request.query_params.get('search'):
             term = request.query_params['search']
             recipients = recipients.filter(Q(email__icontains=term) | Q(company__icontains=term) | Q(first_name__icontains=term) | Q(last_name__icontains=term))
         return self.get_paginated_response(RecipientSerializer(self.paginate_queryset(recipients), many=True).data)
 
     @action(detail=True)
+    def replies(self, request, pk=None):
+        replies = CampaignReply.objects.filter(campaign_recipient__campaign=self.get_object()).select_related('campaign_recipient')
+        if request.query_params.get('include_auto') != 'true':
+            replies = replies.filter(auto_reply=False)
+        return self.get_paginated_response(ReplySerializer(self.paginate_queryset(replies), many=True).data)
+
+    @action(detail=True)
     def analytics(self, request, pk=None):
         campaign = self.get_object()
-        result = {name: getattr(campaign, name + '_count') for name in ('sent', 'delivered', 'bounced', 'failed', 'opened', 'clicked', 'unsubscribed')}
+        result = {name: getattr(campaign, name + '_count') for name in ('sent', 'delivered', 'bounced', 'failed', 'opened', 'clicked', 'unsubscribed', 'replied')}
         result['total'] = campaign.total_recipients
         for rate, numerator, denominator in [('delivery', 'delivered', 'sent'), ('bounce', 'bounced', 'sent'),
-            ('open', 'opened', 'delivered'), ('click', 'clicked', 'delivered'), ('unsubscribe', 'unsubscribed', 'sent')]:
+            ('open', 'opened', 'delivered'), ('click', 'clicked', 'delivered'), ('unsubscribe', 'unsubscribed', 'sent'),
+            ('reply', 'replied', 'delivered')]:
             result[rate + '_rate'] = round(result[numerator] / result[denominator] * 100, 2) if result[denominator] else None
         return Response(result)
 

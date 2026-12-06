@@ -1,8 +1,11 @@
 import csv
+import hashlib
+import hmac
 import io
 import logging
+import re
 import uuid
-from email.utils import formataddr
+from email.utils import formataddr, parseaddr
 from html import escape, unescape
 import resend
 import requests
@@ -35,6 +38,7 @@ def refresh_counts(campaign_id):
     for name in ('sent', 'delivered', 'bounced', 'failed', 'opened', 'clicked'):
         counts[name + '_count'] = recipients.filter(**{name + '_at__isnull': False}).count()
     counts['unsubscribed_count'] = Unsubscribe.objects.filter(campaign_id=campaign_id).count()
+    counts['replied_count'] = recipients.filter(replied_at__isnull=False).count()
     Campaign.objects.filter(pk=campaign_id).update(**counts)
     return counts
 
@@ -263,7 +267,31 @@ class EmailService:
         data = {'first_name': 'Test', 'last_name': 'Recipient', 'company': 'Example Company', 'position': 'Administrator'}
         return self.send_email(build_payload(campaign, address, data), key)
 
-def build_payload(campaign, email, data, unsubscribe_url=None):
+def _reply_signature(recipient_id):
+    digest = hmac.new(settings.SECRET_KEY.encode(), f'campaign-reply:{recipient_id}'.encode(), hashlib.sha256)
+    return digest.hexdigest()[:20]
+
+def reply_address(recipient):
+    """Personal reply-to address that identifies the recipient; None when reply tracking is off."""
+    domain = settings.RESEND_REPLY_DOMAIN
+    if not domain:
+        return None
+    return f'reply+{recipient.pk}-{_reply_signature(recipient.pk)}@{domain}'
+
+def recipient_id_for_reply_address(address):
+    """Return the recipient id encoded in a reply address, or None if it is not a valid one."""
+    domain = settings.RESEND_REPLY_DOMAIN
+    if not domain or not isinstance(address, str):
+        return None
+    address = parseaddr(address)[1].strip().lower()
+    local, _, host = address.rpartition('@')
+    match = re.fullmatch(r'reply\+(\d{1,18})-([0-9a-f]{20})', local)
+    if host != domain.lower() or not match:
+        return None
+    recipient_id, signature = int(match.group(1)), match.group(2)
+    return recipient_id if hmac.compare_digest(signature, _reply_signature(recipient_id)) else None
+
+def build_payload(campaign, email, data, unsubscribe_url=None, reply_to=None):
     import re
     html = campaign.html_content or ''
     text = campaign.text_content or ''
@@ -318,8 +346,8 @@ def build_payload(campaign, email, data, unsubscribe_url=None):
                        for item in campaign.attachments.all()]
         if attachments:
             payload['attachments'] = attachments
-    if campaign.reply_to:
-        payload['reply_to'] = campaign.reply_to
+    if reply_to or campaign.reply_to:
+        payload['reply_to'] = reply_to or campaign.reply_to
     if unsubscribe_url:
         payload['headers'] = {'List-Unsubscribe': '<' + unsubscribe_url + '>', 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click'}
     return payload

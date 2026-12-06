@@ -8,6 +8,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from svix.webhooks import Webhook, WebhookVerificationError
 from .models import Campaign, CampaignRecipient, Contact, EmailEvent, Suppression
+from .replies import process_reply
 from .services import refresh_counts
 
 logger = logging.getLogger('mailing')
@@ -81,6 +82,11 @@ def resend_webhook(request):
         return Response({'detail': 'Invalid event payload.'}, status=400)
     event, created = EmailEvent.objects.get_or_create(provider='resend', provider_event_id=event_id,
         defaults={'provider_message_id': message_id, 'event_type': event_type, 'payload': payload, 'occurred_at': occurred})
-    process_event(event.pk)
+    if event.event_type == 'email.received':
+        # Fetching and forwarding the reply calls Resend, so it runs in the worker.
+        if not event.processed_at:
+            transaction.on_commit(lambda: process_reply.delay(event.pk))
+    else:
+        process_event(event.pk)
     logger.info('webhook received event=%s duplicate=%s', event.pk, not created)
     return Response({'received': True, 'duplicate': not created})

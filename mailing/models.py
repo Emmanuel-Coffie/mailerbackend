@@ -125,6 +125,7 @@ class Campaign(WorkspaceRecord):
     opened_count = models.PositiveIntegerField(default=0)
     clicked_count = models.PositiveIntegerField(default=0)
     unsubscribed_count = models.PositiveIntegerField(default=0)
+    replied_count = models.PositiveIntegerField(default=0)
     def __str__(self):
         return self.name
 
@@ -151,6 +152,8 @@ class CampaignRecipient(Timestamped):
     clicked_at = models.DateTimeField(null=True, blank=True)
     bounced_at = models.DateTimeField(null=True, blank=True)
     failed_at = models.DateTimeField(null=True, blank=True)
+    # First human reply; automatic replies such as out-of-office notices are stored but not counted.
+    replied_at = models.DateTimeField(null=True, blank=True)
     retry_count = models.PositiveIntegerField(default=0)
     error_message = models.TextField(blank=True)
     # Freeze exact provider request across retries, including after process crashes.
@@ -182,6 +185,20 @@ class Unsubscribe(models.Model):
     campaign_recipient = models.OneToOneField(CampaignRecipient, on_delete=models.PROTECT)
     token = models.CharField(max_length=64, unique=True)
     created_at = models.DateTimeField(auto_now_add=True)
+
+class CampaignReply(models.Model):
+    """An inbound email received at a recipient's personal reply address."""
+    campaign_recipient = models.ForeignKey(CampaignRecipient, on_delete=models.PROTECT, related_name='replies')
+    provider_email_id = models.CharField(max_length=255, unique=True)
+    from_email = models.CharField(max_length=998, blank=True)
+    subject = models.CharField(max_length=998, blank=True)
+    text_content = models.TextField(blank=True)
+    auto_reply = models.BooleanField(default=False)
+    received_at = models.DateTimeField()
+    forwarded_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    class Meta:
+        ordering = ['-received_at', '-id']
 
 class TeamInvitation(models.Model):
     user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
