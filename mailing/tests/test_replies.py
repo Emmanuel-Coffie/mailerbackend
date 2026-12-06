@@ -95,14 +95,19 @@ class ReplyTrackingTests(BackendFixture, TestCase):
         self.assertTrue(forwarded['text'].startswith('Caution: this message was sent from ceo@attacker.example'))
         self.assertEqual(CampaignReply.objects.get().from_email, 'ceo@attacker.example')
 
-    def test_forwards_per_recipient_are_capped(self):
+    def test_forwards_from_other_senders_are_capped_but_recipient_replies_still_forward(self):
         recipient = self.queued()
         for n in range(MAX_FORWARDS_PER_RECIPIENT + 1):
             event, _ = self.received(reply_address(recipient), event_id=f'inbound-event-{n}', email_id=f'inbound-{n}')
-            _, send = self.run_reply(event)
+            _, send = self.run_reply(event, sender='Spammer <spam@attacker.example>')
         send.assert_not_called()
         self.assertEqual(CampaignReply.objects.count(), MAX_FORWARDS_PER_RECIPIENT + 1)
         self.assertEqual(CampaignReply.objects.filter(forwarded_at__isnull=False).count(), MAX_FORWARDS_PER_RECIPIENT)
+        # The real recipient's reply is still forwarded once the cap is used up.
+        event, _ = self.received(reply_address(recipient), event_id='inbound-event-real', email_id='inbound-real')
+        _, send = self.run_reply(event)
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[0]['reply_to'], 'one@example.com')
 
     def test_auto_reply_is_stored_but_not_counted_or_forwarded(self):
         recipient = self.queued()

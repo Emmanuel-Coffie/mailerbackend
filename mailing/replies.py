@@ -65,8 +65,14 @@ def sender_is_recipient(sender, recipient):
     return bool(sender) and sender.strip().lower() == recipient.email.strip().lower()
 
 def forward_allowed(reply):
-    forwarded = CampaignReply.objects.filter(
-        campaign_recipient_id=reply.campaign_recipient_id, forwarded_at__isnull=False).exclude(pk=reply.pk).count()
+    """Replies from the recipient's own address always forward; the cap only limits other senders,
+    so forged mail cannot use up the allowance and hide genuine replies."""
+    recipient = reply.campaign_recipient
+    if sender_is_recipient(reply.from_email, recipient):
+        return True
+    forwarded = (CampaignReply.objects
+                 .filter(campaign_recipient_id=recipient.pk, forwarded_at__isnull=False)
+                 .exclude(pk=reply.pk).exclude(from_email__iexact=recipient.email.strip()).count())
     return forwarded < MAX_FORWARDS_PER_RECIPIENT
 
 def forward_reply(reply, campaign, sender):
