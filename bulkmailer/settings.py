@@ -339,6 +339,16 @@ RESEND_REPLY_DOMAIN = os.getenv("RESEND_REPLY_DOMAIN", "").strip().lower()
 
 
 # ---------------------------------------------------------
+# Drafting with Claude (paid Anthropic API; disabled when the key is empty)
+# ---------------------------------------------------------
+
+ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
+CLAUDE_DRAFT_MODEL = os.getenv("CLAUDE_DRAFT_MODEL", "claude-opus-5-5").strip()
+CLAUDE_DRAFT_EFFORT = os.getenv("CLAUDE_DRAFT_EFFORT", "medium").strip()
+CLAUDE_DRAFT_RATE = os.getenv("CLAUDE_DRAFT_RATE", "20/hour").strip()
+
+
+# ---------------------------------------------------------
 # Email campaign settings
 # ---------------------------------------------------------
 

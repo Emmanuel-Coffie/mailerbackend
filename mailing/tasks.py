@@ -8,7 +8,9 @@ from django.utils import timezone
 from .models import Campaign, CampaignRecipient, Contact, EmailEvent
 from .services import EmailService, DeliveryError, blocked, build_payload, refresh_counts, publish_campaign, reply_address
 from .utils import VARIABLES
-from .replies import forward_pending_reply, process_reply  # noqa: F401 - registers reply tasks with Celery autodiscovery
+# Imported so Celery autodiscovery registers the reply and drafting tasks.
+from .replies import forward_pending_reply, process_reply  # noqa: F401
+from .drafting import draft_campaign_content  # noqa: F401
 
 logger = logging.getLogger('mailing')
 

@@ -5,11 +5,13 @@ from django.db.models import Exists, OuterRef, Q, Sum
 from django.db.models.deletion import ProtectedError
 from django.shortcuts import get_object_or_404
 from django.utils.functional import cached_property
-from rest_framework import viewsets
+from celery.result import AsyncResult
+from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action, api_view, authentication_classes, permission_classes
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.throttling import UserRateThrottle
 from .models import Contact, ContactList, Campaign, EmailTemplate, CampaignRecipient, CampaignAttachment, CampaignReply, Suppression
 from .serializers import (ContactSerializer, ContactListSerializer, CampaignSerializer, EmailTemplateSerializer,
                           RecipientSerializer, ReplySerializer, ContactIDsSerializer, ScheduleSerializer, TestEmailSerializer)
@@ -18,6 +20,7 @@ from .services import (prepare_campaign, queue_campaign, schedule_campaign, canc
 from .utils import render_content
 from .permissions import IsEmailAdmin, SharedAudiencePermission, can_manage_audience
 from .workspaces import workspace_for
+from .drafting import TONES, draft_campaign_content
 
 class SafeDestroyMixin:
     def perform_destroy(self, instance):
@@ -146,6 +149,20 @@ class EmailTemplateViewSet(WorkspaceViewSet):
             raise ValidationError('Provide a JSON object of sample variables.')
         return Response(render_content(template.subject, template.html_content, template.text_content, request.data))
 
+class DraftRequestSerializer(serializers.Serializer):
+    contact_lists = serializers.ListField(child=serializers.IntegerField(min_value=1), min_length=1, max_length=20)
+    brief = serializers.CharField(min_length=10, max_length=4000)
+    tone = serializers.ChoiceField(choices=TONES, default='professional')
+
+
+class ClaudeDraftThrottle(UserRateThrottle):
+    # Each draft is a paid API call, so cap how many one user can start.
+    scope = 'claude_draft'
+
+    def get_rate(self):
+        return settings.CLAUDE_DRAFT_RATE
+
+
 class CampaignViewSet(WorkspaceViewSet):
     queryset = Campaign.objects.all()
     serializer_class = CampaignSerializer
@@ -258,6 +275,30 @@ class CampaignViewSet(WorkspaceViewSet):
         if request.query_params.get('include_auto') != 'true':
             replies = replies.filter(auto_reply=False)
         return self.get_paginated_response(ReplySerializer(self.paginate_queryset(replies), many=True).data)
+
+    @action(detail=False, methods=['post'], url_path='draft', throttle_classes=[ClaudeDraftThrottle])
+    def start_draft(self, request):
+        if not settings.ANTHROPIC_API_KEY:
+            return Response({'detail': 'Drafting with Claude is not configured.'}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        fields = DraftRequestSerializer(data=request.data)
+        fields.is_valid(raise_exception=True)
+        data = fields.validated_data
+        job = draft_campaign_content.delay(request.user.pk, sorted(set(data['contact_lists'])), data['brief'],
+                                           data['tone'], self.workspace)
+        return Response({'id': job.id, 'status': 'pending'}, status=status.HTTP_202_ACCEPTED)
+
+    @action(detail=False, url_path=r'draft/(?P<job_id>[0-9a-f-]{36})')
+    def draft_result(self, request, job_id=None):
+        job = AsyncResult(job_id)
+        if not job.ready():
+            return Response({'status': 'pending'})
+        result = job.result if job.successful() else None
+        # Only the user who started the draft may read it.
+        if not isinstance(result, dict) or result.get('owner') != request.user.pk:
+            return Response({'detail': 'Draft not found.'}, status=status.HTTP_404_NOT_FOUND)
+        if 'error' in result:
+            return Response({'status': 'failed', 'detail': result['error']})
+        return Response({'status': 'done', 'draft': result['draft']})
 
     @action(detail=True)
     def analytics(self, request, pk=None):

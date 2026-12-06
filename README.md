@@ -209,6 +209,11 @@ Every supported application variable is in `.env.example`:
 - `RESEND_REPLY_DOMAIN`: optional subdomain that receives replies through Resend,
   for example `replies.example.com`. Empty disables reply tracking. See
   [Reply tracking](#reply-tracking).
+- `ANTHROPIC_API_KEY`: Anthropic API key for "Draft with Claude". Empty disables
+  drafting. Each draft is a paid API call. See [Drafting with Claude](#drafting-with-claude).
+- `CLAUDE_DRAFT_MODEL`: model used for drafts, default `claude-opus-5-5`.
+- `CLAUDE_DRAFT_EFFORT`: `low`, `medium` (default), `high`, `xhigh` or `max`.
+- `CLAUDE_DRAFT_RATE`: drafts one user may start, default `20/hour`.
 - `FRONTEND_URL`: allowed frontend origin, default `http://localhost:5173`.
 - `BACKEND_URL`: public backend base URL used in unsubscribe links; default
   `http://localhost:8000`. Use an externally reachable HTTPS URL in production.
@@ -359,6 +364,22 @@ Receiving documentation:
 [introduction](https://resend.com/docs/dashboard/receiving/introduction) and
 [webhook](https://resend.com/docs/dashboard/receiving/create-receiving-webhook).
 
+## Drafting with Claude
+
+The campaign wizard's "Draft with Claude" button writes a proposal tailored to the
+contact lists you pick and fills the subject and the email designer with editable
+blocks. Claude receives only a group summary of the lists (names, descriptions,
+number of active contacts, and the most common companies and job titles) plus your
+brief - never contact names or email addresses. Buttons keep only links that appear
+in your brief, and only the merge variables `first_name`, `last_name`, `company`
+and `position` are kept.
+
+Drafts run on the Celery worker, so the worker must be running. Set
+`ANTHROPIC_API_KEY` on the web service and the worker (create a key in the
+Claude Console at platform.claude.com) and restart both.
+Usage is billed to that Anthropic account; set a spend limit in the Console.
+Each draft logs its model, stop reason and token counts, but no content.
+
 ## Admin workflow
 
 1. Create a contact list under Mailing → Contact lists.
@@ -416,6 +437,8 @@ POST   /api/email/campaigns/<id>/cancel/
 GET    /api/email/campaigns/<id>/analytics/
 GET    /api/email/campaigns/<id>/recipients/  ?engagement=opened|clicked|replied|unsubscribed
 GET    /api/email/campaigns/<id>/replies/     ?include_auto=true to include automatic replies
+POST   /api/email/campaigns/draft/            {contact_lists: [ids], brief, tone} -> 202 {id}
+GET    /api/email/campaigns/draft/<id>/       {status: pending|done|failed, draft?, detail?}
 
 GET,POST /api/email/unsubscribe/<token>/   public, opaque token, repeat-safe
 POST     /api/email/webhooks/resend/       public, requires valid Svix signature
