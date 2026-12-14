@@ -18,6 +18,8 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 
+from field.access import has_mailer_access, mailer_users
+
 from .models import TeamInvitation
 from .permissions import IsEmailAdmin
 
@@ -129,7 +131,7 @@ def _locked_target(actor, target_id):
     if not current_actor.is_staff or not current_actor.is_active:
         raise PermissionDenied('Your administrator access has changed.')
     target = users.get(target_id)
-    if target is None:
+    if target is None or not has_mailer_access(target):
         raise NotFound('User not found.')
     _protect_account(target, current_actor)
     return target
@@ -139,7 +141,7 @@ def _locked_target(actor, target_id):
 @permission_classes([IsEmailAdmin])
 def team_users(request):
     if request.method == 'GET':
-        users = User.objects.select_related('teaminvitation').order_by('username')
+        users = mailer_users(User.objects.select_related('teaminvitation')).order_by('username')
         return Response([_account(user, request.user) for user in users])
     fields = NewAccount(data=request.data)
     fields.is_valid(raise_exception=True)

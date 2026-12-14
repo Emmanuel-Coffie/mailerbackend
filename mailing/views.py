@@ -6,6 +6,7 @@ from django.db.models.deletion import ProtectedError
 from django.shortcuts import get_object_or_404
 from django.utils.functional import cached_property
 from celery.result import AsyncResult
+from field.access import mailer_users
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action, api_view, authentication_classes, permission_classes
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -331,7 +332,7 @@ def workspaces(request):
     access = {'can_manage_audience': can_manage_audience(request.user)}
     if not request.user.is_staff:
         return Response({**access, 'can_switch': False, 'users': []})
-    users = get_user_model().objects.exclude(pk=request.user.pk).order_by('username')
+    users = mailer_users(get_user_model().objects.exclude(pk=request.user.pk)).order_by('username')
     return Response({**access, 'can_switch': True, 'users': list(users.values('id', 'username'))})
 
 

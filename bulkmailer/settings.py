@@ -65,6 +65,7 @@ INSTALLED_APPS = [
 
     # Local apps
     "mailing",
+    "field",
 ]
 
 
@@ -205,7 +206,8 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [
-        "rest_framework_simplejwt.authentication.JWTAuthentication",
+        # Mailer API: refuses field accounts that have not been granted Mailer access.
+        "field.access.MailerJWTAuthentication",
         "rest_framework.authentication.SessionAuthentication",
     ],
 
@@ -435,6 +437,11 @@ LOGGING = {
 
     "loggers": {
         "mailing": {
+            "handlers": ["console"],
+            "level": "INFO",
+            "propagate": False,
+        },
+        "field": {
             "handlers": ["console"],
             "level": "INFO",
             "propagate": False,

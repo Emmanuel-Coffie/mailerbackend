@@ -380,6 +380,29 @@ Claude Console at platform.claude.com) and restart both.
 Usage is billed to that Anthropic account; set a spend limit in the Console.
 Each draft logs its model, stop reason and token counts, but no content.
 
+## Field visit reporting
+
+Field staff report visits to companies and institutions from their phones at `/field` in the
+frontend. The design is in `docs/architecture/adr/0001-field-visit-reporting.md`.
+
+- Staff sign up at `/field/signup`. The account stays inactive until a field manager approves it.
+- Field accounts are separate from Mailer accounts: the Mailer sign-in and every Mailer API
+  endpoint refuse them. A Mailer administrator can turn on Mailer access for a person on the
+  field People screen; they then appear on the Mailer Team page as a campaign user.
+- Mailer administrators can sign in to the field app as field managers. Other Mailer users cannot.
+- Managers create teams and add people. A visit is solo or a team visit; everyone who went gets
+  credit. Staff see their own visits and their teammates' visits; managers see everything.
+- Authors can correct a report for 24 hours. After that only a manager can, with a reason.
+  Reports are voided with a reason, never deleted.
+- Every sign-in, sign-up, approval, team change and record change is written to an append-only
+  audit log (who, when, IP address, device and a before/after of each changed field).
+  The log cannot be edited or deleted through the app, the API or Django Admin.
+
+Field API routes (all under `/api/field/`): `auth/signup/`, `auth/token/`, `auth/token/refresh/`,
+`me/`, `visits/` (list, create, `PUT` to edit, `POST visits/<id>/void/`), `organizations/`,
+`teams/` (plus `teams/<id>/members/`), `people/` (managers), `follow-ups/`,
+`performance/?scope=me|team:<id>|all&from=&to=`, and `audit/` (managers).
+
 ## Admin workflow
 
 1. Create a contact list under Mailing → Contact lists.
