@@ -1,4 +1,5 @@
 import hashlib
+import ipaddress
 import logging
 from datetime import timedelta
 
@@ -32,7 +33,8 @@ from .serializers import (LoginSerializer, MemberSerializer, OrganizationSeriali
 logger = logging.getLogger('field')
 User = get_user_model()
 EDIT_WINDOW = timedelta(hours=24)
-LOCKOUT_FAILURES = 5
+LOCKOUT_FAILURES = 5  # per username and address
+ACCOUNT_LOCKOUT_FAILURES = 25  # per username across all addresses
 LOCKOUT_WINDOW = timedelta(minutes=15)
 VISIT_FIELDS = ['visited_at', 'mode', 'purpose', 'met_name', 'met_role', 'outcome',
                 'interest', 'notes', 'next_step', 'follow_up_on', 'deal_value', 'latitude', 'longitude', 'location_accuracy']
@@ -91,6 +93,19 @@ def visible_visits(user):
     teammates = TeamMembership.objects.filter(team_id__in=teams, left_at__isnull=True).values('user_id')
     return visits.filter(Q(participants=user) | Q(author=user) | Q(team_id__in=teams)
                          | Q(participants__in=teammates)).distinct()
+
+
+def lockout_network(address):
+    """One IPv6 user controls a whole /64, so count that block as one address."""
+    try:
+        ip = ipaddress.ip_address(address or '')
+    except ValueError:
+        return 'unknown'
+    if ip.version == 6:
+        if ip.ipv4_mapped:
+            return str(ip.ipv4_mapped)
+        return str(ipaddress.ip_network(f'{ip}/64', strict=False))
+    return str(ip)
 
 
 def locked_attempt(key):
@@ -152,19 +167,26 @@ def login(request):
     fields = LoginSerializer(data=request.data)
     fields.is_valid(raise_exception=True)
     username, password = fields.validated_data['username'], fields.validated_data['password']
-    key = hashlib.sha256(f'{username.lower()}|{client_ip(request)}'.encode()).hexdigest()
+    name = username.lower()
+    address_key = hashlib.sha256(f'{name}|{lockout_network(client_ip(request))}'.encode()).hexdigest()
+    account_key = hashlib.sha256(f'account|{name}'.encode()).hexdigest()
     with transaction.atomic():
-        attempt = locked_attempt(key)
-        locked = attempt.failures >= LOCKOUT_FAILURES
+        # Always lock the account row first so concurrent sign-ins cannot deadlock.
+        account = locked_attempt(account_key)
+        attempt = locked_attempt(address_key)
+        locked = (attempt.failures >= LOCKOUT_FAILURES
+                  or account.failures >= ACCOUNT_LOCKOUT_FAILURES)
         user = None if locked else User.objects.filter(username=username).first()
         if not locked and user is None:
             make_password(password)  # Spend the same time as a real check so usernames cannot be probed.
         valid = not locked and user is not None and user.check_password(password)
         if valid:
             attempt.delete()
+            account.delete()
         elif not locked:
-            attempt.failures += 1
-            attempt.save()
+            for counter in (account, attempt):
+                counter.failures += 1
+                counter.save()
             record(request, 'login.failed', label=username[:150])
     if locked:
         return Response({'detail': 'Too many failed sign-ins. Wait 15 minutes, then try again.'},

@@ -130,6 +130,23 @@ class AccountTests(FieldTestCase):
         with patch('field.views.LOCKOUT_WINDOW', timedelta(seconds=0)):
             self.assertEqual(self.login(API + 'auth/token/', 'ama').status_code, 200)
 
+    def test_guessing_from_many_addresses_still_locks_the_username(self):
+        for n in range(25):
+            cache.clear()
+            APIClient().post(API + 'auth/token/', {'username': 'ama', 'password': 'wrong'},
+                             format='json', HTTP_X_FORWARDED_FOR=f'41.66.1.{n}')
+        cache.clear()
+        fresh = APIClient().post(API + 'auth/token/', {'username': 'ama', 'password': PASSWORD},
+                                 format='json', HTTP_X_FORWARDED_FOR='41.66.2.1')
+        self.assertEqual(fresh.status_code, 429)
+
+    def test_ipv6_addresses_in_one_block_share_a_lockout(self):
+        from field.views import lockout_network
+        self.assertEqual(lockout_network('2001:db8:1:2::a'), lockout_network('2001:db8:1:2:ffff::1'))
+        self.assertNotEqual(lockout_network('2001:db8:1:2::a'), lockout_network('2001:db8:1:3::a'))
+        self.assertEqual(lockout_network('41.66.0.9'), '41.66.0.9')
+        self.assertEqual(lockout_network(None), 'unknown')
+
     def test_only_mailer_admins_change_status_of_mailer_users(self):
         FieldProfile.objects.filter(user=self.ama).update(mailer_access=True)
         refused = self.as_user(self.manager).patch(f'{API}people/{self.ama.pk}/', {'status': 'suspended'}, format='json')
