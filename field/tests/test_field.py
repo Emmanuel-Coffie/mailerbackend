@@ -121,9 +121,12 @@ class AccountTests(FieldTestCase):
     def test_repeated_failures_lock_the_username_for_a_while(self):
         for _ in range(5):
             APIClient().post(API + 'auth/token/', {'username': 'ama', 'password': 'wrong'})
-        cache.clear()  # A new address does not help: the lock is per username.
+        cache.clear()  # Only the per-address request throttle lives in the cache.
         locked = self.login(API + 'auth/token/', 'ama')
         self.assertEqual(locked.status_code, 429)
+        elsewhere = APIClient().post(API + 'auth/token/', {'username': 'ama', 'password': PASSWORD},
+                                     format='json', HTTP_X_FORWARDED_FOR='41.66.0.9')
+        self.assertEqual(elsewhere.status_code, 200)  # Strangers cannot lock someone out everywhere.
         with patch('field.views.LOCKOUT_WINDOW', timedelta(seconds=0)):
             self.assertEqual(self.login(API + 'auth/token/', 'ama').status_code, 200)
 

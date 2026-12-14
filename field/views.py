@@ -1,3 +1,4 @@
+import hashlib
 import logging
 from datetime import timedelta
 
@@ -22,8 +23,8 @@ from rest_framework_simplejwt.tokens import RefreshToken
 
 from . import stats
 from .access import (FieldAccess, FieldManager, display_name, has_field_access, is_manager, profile_of, team_ids)
-from .audit import diff, record, snapshot
-from .models import AuditEvent, FieldProfile, Organization, Team, TeamMembership, Visit, VisitParticipant
+from .audit import client_ip, diff, record, snapshot
+from .models import AuditEvent, FieldProfile, LoginAttempt, Organization, Team, TeamMembership, Visit, VisitParticipant
 from .serializers import (LoginSerializer, MemberSerializer, OrganizationSerializer, PersonChangeSerializer,
                           SignupSerializer, TeamSerializer, VisitInputSerializer, VisitSerializer)
 
@@ -92,6 +93,21 @@ def visible_visits(user):
                          | Q(participants__in=teammates)).distinct()
 
 
+def locked_attempt(key):
+    """Lock this username-and-address counter for the rest of the transaction."""
+    now = timezone.now()
+    try:
+        with transaction.atomic():
+            LoginAttempt.objects.get_or_create(key=key, defaults={'window_start': now})
+    except IntegrityError:
+        pass  # Another request created it first.
+    attempt = LoginAttempt.objects.select_for_update().get(key=key)
+    if attempt.window_start <= now - LOCKOUT_WINDOW:
+        attempt.failures = 0
+        attempt.window_start = now
+    return attempt
+
+
 def tokens_for(user):
     refresh = RefreshToken.for_user(user)
     return {'access': str(refresh.access_token), 'refresh': str(refresh)}
@@ -136,17 +152,24 @@ def login(request):
     fields = LoginSerializer(data=request.data)
     fields.is_valid(raise_exception=True)
     username, password = fields.validated_data['username'], fields.validated_data['password']
-    recent_failures = AuditEvent.objects.filter(
-        action='login.failed', actor_label=username[:150], at__gte=timezone.now() - LOCKOUT_WINDOW).count()
-    if recent_failures >= LOCKOUT_FAILURES:
-        return Response({'detail': 'Too many failed sign-ins for this username. Wait 15 minutes and try again.'},
-                        status=status.HTTP_429_TOO_MANY_REQUESTS)
-    user = User.objects.filter(username=username).first()
-    if user is None:
-        make_password(password)  # Spend the same time as a real check so usernames cannot be probed.
-    if user is None or not user.check_password(password):
-        with transaction.atomic():
+    key = hashlib.sha256(f'{username.lower()}|{client_ip(request)}'.encode()).hexdigest()
+    with transaction.atomic():
+        attempt = locked_attempt(key)
+        locked = attempt.failures >= LOCKOUT_FAILURES
+        user = None if locked else User.objects.filter(username=username).first()
+        if not locked and user is None:
+            make_password(password)  # Spend the same time as a real check so usernames cannot be probed.
+        valid = not locked and user is not None and user.check_password(password)
+        if valid:
+            attempt.delete()
+        elif not locked:
+            attempt.failures += 1
+            attempt.save()
             record(request, 'login.failed', label=username[:150])
+    if locked:
+        return Response({'detail': 'Too many failed sign-ins. Wait 15 minutes, then try again.'},
+                        status=status.HTTP_429_TOO_MANY_REQUESTS)
+    if not valid:
         raise ValidationError({'detail': 'The username or password is incorrect.'})
     profile = profile_of(user)
     if not has_field_access(user):

@@ -205,6 +205,8 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 # ---------------------------------------------------------
 
 REST_FRAMEWORK = {
+    # Unexpected faults return JSON with a support reference instead of an HTML page.
+    "EXCEPTION_HANDLER": "bulkmailer.errors.api_exception_handler",
     "DEFAULT_AUTHENTICATION_CLASSES": [
         # Mailer API: refuses field accounts that have not been granted Mailer access.
         "field.access.MailerJWTAuthentication",
@@ -439,6 +441,11 @@ LOGGING = {
     },
 
     "loggers": {
+        "bulkmailer.errors": {
+            "handlers": ["console"],
+            "level": "ERROR",
+            "propagate": False,
+        },
         "mailing": {
             "handlers": ["console"],
             "level": "INFO",

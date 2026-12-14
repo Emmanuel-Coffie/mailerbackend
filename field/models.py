@@ -161,6 +161,14 @@ class VisitParticipant(models.Model):
         constraints = [models.UniqueConstraint(fields=['visit', 'user'], name='unique_visit_participant')]
 
 
+class LoginAttempt(models.Model):
+    """Failed field sign-ins per username and address, locked row by row so counts stay exact."""
+
+    key = models.CharField(max_length=64, unique=True)  # sha256 of username and client address
+    failures = models.PositiveSmallIntegerField(default=0)
+    window_start = models.DateTimeField()
+
+
 class AuditQuerySet(models.QuerySet):
     def update(self, **kwargs):
         raise PermissionDenied('Audit events cannot be changed.')
