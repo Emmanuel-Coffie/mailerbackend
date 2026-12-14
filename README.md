@@ -394,6 +394,9 @@ frontend. The design is in `docs/architecture/adr/0001-field-visit-reporting.md`
   credit. Staff see their own visits and their teammates' visits; managers see everything.
 - Authors can correct a report for 24 hours. After that only a manager can, with a reason.
   Reports are voided with a reason, never deleted.
+- Field sign-in allows 10 attempts a minute per address and locks a username for 15 minutes
+  after 5 failures. Client addresses come from `X-Forwarded-For` at the depth set by
+  `TRUSTED_PROXY_COUNT` (default 1, right for Render; set 0 when no proxy is in front).
 - Every sign-in, sign-up, approval, team change and record change is written to an append-only
   audit log (who, when, IP address, device and a before/after of each changed field).
   The log cannot be edited or deleted through the app, the API or Django Admin.

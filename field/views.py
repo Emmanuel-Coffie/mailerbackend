@@ -31,6 +31,8 @@ from .serializers import (LoginSerializer, MemberSerializer, OrganizationSeriali
 logger = logging.getLogger('field')
 User = get_user_model()
 EDIT_WINDOW = timedelta(hours=24)
+LOCKOUT_FAILURES = 5
+LOCKOUT_WINDOW = timedelta(minutes=15)
 VISIT_FIELDS = ['visited_at', 'mode', 'purpose', 'met_name', 'met_role', 'outcome',
                 'interest', 'notes', 'next_step', 'follow_up_on', 'deal_value', 'latitude', 'longitude', 'location_accuracy']
 ORG_FIELDS = ['name', 'kind', 'sector', 'region', 'town', 'address', 'contact_name', 'contact_role',
@@ -134,6 +136,11 @@ def login(request):
     fields = LoginSerializer(data=request.data)
     fields.is_valid(raise_exception=True)
     username, password = fields.validated_data['username'], fields.validated_data['password']
+    recent_failures = AuditEvent.objects.filter(
+        action='login.failed', actor_label=username[:150], at__gte=timezone.now() - LOCKOUT_WINDOW).count()
+    if recent_failures >= LOCKOUT_FAILURES:
+        return Response({'detail': 'Too many failed sign-ins for this username. Wait 15 minutes and try again.'},
+                        status=status.HTTP_429_TOO_MANY_REQUESTS)
     user = User.objects.filter(username=username).first()
     if user is None:
         make_password(password)  # Spend the same time as a real check so usernames cannot be probed.
@@ -232,6 +239,9 @@ def person(request, pk):
             raise PermissionDenied('You cannot change your own account.')
         if (user.is_staff or user.is_superuser) and not request.user.is_staff:
             raise PermissionDenied('Only Mailer administrators can change this account.')
+        if profile.mailer_access and 'status' in values and not request.user.is_staff:
+            # Status also switches the account on or off in the Mailer.
+            raise PermissionDenied('This person can use the Mailer, so only a Mailer administrator can change their status.')
         if 'mailer_access' in values and not request.user.is_staff:
             raise PermissionDenied('Only Mailer administrators can grant Mailer access.')
         before = snapshot(profile, PROFILE_FIELDS)

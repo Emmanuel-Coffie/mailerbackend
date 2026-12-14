@@ -3,6 +3,8 @@ import logging
 from datetime import date, datetime
 from decimal import Decimal
 
+from rest_framework.settings import api_settings
+
 from .models import AuditEvent
 
 
@@ -10,9 +12,10 @@ logger = logging.getLogger('field')
 
 
 def client_ip(request):
-    # Render's proxy appends the address it received the request from as the last entry.
-    forwarded = request.META.get('HTTP_X_FORWARDED_FOR', '')
-    candidate = forwarded.split(',')[-1].strip() if forwarded else request.META.get('REMOTE_ADDR', '')
+    """The address DRF throttles use: the X-Forwarded-For entry added by our own proxies."""
+    proxies = api_settings.NUM_PROXIES or 0
+    forwarded = [part.strip() for part in request.META.get('HTTP_X_FORWARDED_FOR', '').split(',') if part.strip()]
+    candidate = forwarded[-min(proxies, len(forwarded))] if proxies and forwarded else request.META.get('REMOTE_ADDR', '')
     try:
         return str(ipaddress.ip_address(candidate))
     except ValueError:

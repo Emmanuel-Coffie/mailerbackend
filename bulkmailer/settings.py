@@ -225,6 +225,9 @@ REST_FRAMEWORK = {
         "rest_framework.pagination.PageNumberPagination",
 
     "PAGE_SIZE": 50,
+    # Render puts one proxy in front of the app; it appends the real client address to
+    # X-Forwarded-For. Throttles and the audit log read the address at this depth.
+    "NUM_PROXIES": int(os.getenv("TRUSTED_PROXY_COUNT", "1")),
 }
 
 

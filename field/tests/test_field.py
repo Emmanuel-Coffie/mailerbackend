@@ -118,6 +118,23 @@ class AccountTests(FieldTestCase):
         self.assertEqual(refused.status_code, 403)
         self.assertTrue(AuditEvent.objects.filter(action='login.refused', actor=self.ama).exists())
 
+    def test_repeated_failures_lock_the_username_for_a_while(self):
+        for _ in range(5):
+            APIClient().post(API + 'auth/token/', {'username': 'ama', 'password': 'wrong'})
+        cache.clear()  # A new address does not help: the lock is per username.
+        locked = self.login(API + 'auth/token/', 'ama')
+        self.assertEqual(locked.status_code, 429)
+        with patch('field.views.LOCKOUT_WINDOW', timedelta(seconds=0)):
+            self.assertEqual(self.login(API + 'auth/token/', 'ama').status_code, 200)
+
+    def test_only_mailer_admins_change_status_of_mailer_users(self):
+        FieldProfile.objects.filter(user=self.ama).update(mailer_access=True)
+        refused = self.as_user(self.manager).patch(f'{API}people/{self.ama.pk}/', {'status': 'suspended'}, format='json')
+        self.assertEqual(refused.status_code, 403)
+        self.assertTrue(User.objects.get(pk=self.ama.pk).is_active)
+        role = self.as_user(self.manager).patch(f'{API}people/{self.ama.pk}/', {'role': 'manager'}, format='json')
+        self.assertEqual(role.status_code, 200)
+
     def test_staff_cannot_manage_people_or_change_themselves(self):
         self.assertEqual(self.as_user(self.ama).get(API + 'people/').status_code, 403)
         own = self.as_user(self.manager).patch(f'{API}people/{self.manager.pk}/', {'role': 'staff'}, format='json')
@@ -246,6 +263,12 @@ class AuditTests(FieldTestCase):
         self.assertEqual(self.as_user(self.ama).get(API + 'audit/').status_code, 403)
         log = self.as_user(self.manager).get(API + 'audit/', {'action': 'visit'}).data
         self.assertEqual(log['results'][0]['actor'], 'Ama')
+
+    def test_forged_forwarded_entries_are_ignored(self):
+        with patch('field.audit.logger'):
+            self.as_user(self.ama).post(API + 'visits/', self.visit_payload(), format='json',
+                                        HTTP_X_FORWARDED_FOR='6.6.6.6, 41.66.0.9')
+        self.assertEqual(AuditEvent.objects.get(action='visit.created').ip, '41.66.0.9')
 
     def test_forwarded_ip_uses_the_address_the_proxy_saw(self):
         with patch('field.audit.logger'):
