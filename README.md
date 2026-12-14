@@ -390,7 +390,9 @@ frontend. The design is in `docs/architecture/adr/0001-field-visit-reporting.md`
   endpoint refuse them. A Mailer administrator can turn on Mailer access for a person on the
   field People screen; they then appear on the Mailer Team page as a campaign user.
 - Mailer administrators can sign in to the field app as field managers. Other Mailer users cannot.
-- Managers create teams and add people. A visit is solo or a team visit; everyone who went gets
+- Managers create teams and add people. Staff can also ask to join a team from the Team tab;
+  a manager approves or declines the request (with an optional reason) under Teams.
+  Requests are kept, never deleted, and each step is audited. A visit is solo or a team visit; everyone who went gets
   credit. Staff see their own visits and their teammates' visits; managers see everything.
 - Authors can correct a report for 24 hours. After that only a manager can, with a reason.
   Reports are voided with a reason, never deleted.
@@ -403,7 +405,8 @@ frontend. The design is in `docs/architecture/adr/0001-field-visit-reporting.md`
 
 Field API routes (all under `/api/field/`): `auth/signup/`, `auth/token/`, `auth/token/refresh/`,
 `me/`, `visits/` (list, create, `PUT` to edit, `POST visits/<id>/void/`), `organizations/`,
-`teams/` (plus `teams/<id>/members/`), `people/` (managers), `follow-ups/`,
+`teams/` (plus `teams/<id>/members/` and `teams/directory/`), `join-requests/` (plus
+`join-requests/<id>/cancel/`, and `approve/` and `decline/` for managers), `people/` (managers), `follow-ups/`,
 `performance/?scope=me|team:<id>|all&from=&to=`, and `audit/` (managers).
 
 ## Admin workflow

@@ -6,6 +6,7 @@ from . import views
 
 router = DefaultRouter()
 router.register('teams', views.TeamViewSet, basename='field-team')
+router.register('join-requests', views.JoinRequestViewSet, basename='field-join-request')
 router.register('organizations', views.OrganizationViewSet, basename='field-organization')
 router.register('visits', views.VisitViewSet, basename='field-visit')
 

@@ -69,6 +69,32 @@ class TeamMembership(models.Model):
         indexes = [models.Index(fields=['team', 'left_at']), models.Index(fields=['user', 'left_at'])]
 
 
+class TeamJoinRequest(models.Model):
+    """A field user's request to join a team, decided by a manager."""
+
+    class Status(models.TextChoices):
+        PENDING = 'pending', 'Waiting'
+        APPROVED = 'approved', 'Approved'
+        DECLINED = 'declined', 'Declined'
+        CANCELLED = 'cancelled', 'Cancelled'
+
+    team = models.ForeignKey(Team, on_delete=models.PROTECT, related_name='join_requests')
+    user = models.ForeignKey(User, on_delete=models.PROTECT, related_name='team_join_requests')
+    message = models.CharField(max_length=300, blank=True)
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.PENDING, db_index=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    decided_at = models.DateTimeField(null=True, blank=True)
+    decided_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    reason = models.CharField(max_length=300, blank=True)
+
+    class Meta:
+        ordering = ['-created_at', '-pk']
+        indexes = [models.Index(fields=['team', 'user', 'status'])]
+
+    def __str__(self):
+        return f'{self.user} to {self.team}'
+
+
 class Organization(models.Model):
     class Kind(models.TextChoices):
         COMPANY = 'company', 'Company'

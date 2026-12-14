@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import AuditEvent, FieldProfile, Organization, Team, TeamMembership, Visit
+from .models import AuditEvent, FieldProfile, Organization, Team, TeamJoinRequest, TeamMembership, Visit
 
 
 class ReadOnlyAdmin(admin.ModelAdmin):
@@ -32,6 +32,12 @@ class TeamAdmin(ReadOnlyAdmin):
 class TeamMembershipAdmin(ReadOnlyAdmin):
     list_display = ['team', 'user', 'is_lead', 'joined_at', 'left_at']
     list_filter = ['team']
+
+
+@admin.register(TeamJoinRequest)
+class TeamJoinRequestAdmin(ReadOnlyAdmin):
+    list_display = ['team', 'user', 'status', 'created_at', 'decided_at']
+    list_filter = ['status', 'team']
 
 
 @admin.register(Organization)

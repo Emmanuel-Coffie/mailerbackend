@@ -8,7 +8,7 @@ from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from field.models import AuditEvent, FieldProfile, Organization, Team, TeamMembership, Visit
+from field.models import AuditEvent, FieldProfile, Organization, Team, TeamJoinRequest, TeamMembership, Visit
 
 
 User = get_user_model()
@@ -295,3 +295,67 @@ class AuditTests(FieldTestCase):
             self.as_user(self.ama).post(API + 'visits/', self.visit_payload(), format='json',
                                         HTTP_X_FORWARDED_FOR='1.1.1.1, 41.66.0.9')
         self.assertEqual(AuditEvent.objects.get(action='visit.created').ip, '41.66.0.9')
+
+
+class JoinRequestTests(FieldTestCase):
+    def ask(self, user, team, message=''):
+        return self.as_user(user).post(API + 'join-requests/', {'team': team.pk, 'message': message}, format='json')
+
+    def test_staff_ask_and_a_manager_approves(self):
+        directory = self.as_user(self.esi).get(API + 'teams/directory/')
+        self.assertEqual(directory.status_code, 200)
+        north = next(t for t in directory.data if t['name'] == 'North')
+        self.assertEqual(north['member_count'], 2)
+        self.assertNotIn('members', north)
+
+        asked = self.ask(self.esi, self.north, 'I cover Tamale schools too.')
+        self.assertEqual(asked.status_code, 201, asked.data)
+        self.assertEqual(asked.data['status'], 'pending')
+        self.assertEqual(self.ask(self.esi, self.north).status_code, 400)
+        self.assertEqual(self.ask(self.ama, self.north).status_code, 400)  # already a member
+
+        self.assertEqual(self.as_user(self.ama).get(API + 'join-requests/').data, [])
+        self.assertEqual(self.as_user(self.kofi).post(f"{API}join-requests/{asked.data['id']}/approve/").status_code, 403)
+        waiting = self.as_user(self.manager).get(API + 'join-requests/?status=pending')
+        self.assertEqual([r['person']['name'] for r in waiting.data], ['Esi'])
+
+        approved = self.as_user(self.manager).post(f"{API}join-requests/{asked.data['id']}/approve/")
+        self.assertEqual(approved.status_code, 200, approved.data)
+        self.assertEqual(approved.data['decided_by']['name'], 'Manager')
+        self.assertTrue(TeamMembership.objects.filter(team=self.north, user=self.esi, left_at__isnull=True).exists())
+        self.assertEqual(self.as_user(self.manager).post(f"{API}join-requests/{asked.data['id']}/approve/").status_code, 400)
+        self.assertTrue(AuditEvent.objects.filter(action='team.join_requested').exists())
+        self.assertTrue(AuditEvent.objects.filter(action='team.join_approved', actor=self.manager).exists())
+
+    def test_decline_cancel_and_limits(self):
+        asked = self.ask(self.esi, self.north).data
+        declined = self.as_user(self.manager).post(f"{API}join-requests/{asked['id']}/decline/",
+                                                   {'reason': 'North is full this quarter.'}, format='json')
+        self.assertEqual(declined.data['status'], 'declined')
+        self.assertEqual(self.as_user(self.esi).get(API + 'join-requests/').data[0]['reason'], 'North is full this quarter.')
+        self.assertFalse(TeamMembership.objects.filter(team=self.north, user=self.esi).exists())
+
+        again = self.ask(self.esi, self.north).data  # a declined request can be made again later
+        self.assertEqual(self.as_user(self.kofi).post(f"{API}join-requests/{again['id']}/cancel/").status_code, 404)
+        cancelled = self.as_user(self.esi).post(f"{API}join-requests/{again['id']}/cancel/")
+        self.assertEqual(cancelled.data['status'], 'cancelled')
+
+        self.north.is_active = False
+        self.north.save()
+        self.assertEqual(self.ask(self.esi, self.north).status_code, 400)
+        self.assertNotIn('North', [t['name'] for t in self.as_user(self.esi).get(API + 'teams/directory/').data])
+
+    def test_approval_checks_the_team_and_person_are_still_active(self):
+        asked = self.ask(self.esi, self.north).data
+        self.esi.is_active = False
+        self.esi.save()
+        refused = self.as_user(self.manager).post(f"{API}join-requests/{asked['id']}/approve/")
+        self.assertEqual(refused.status_code, 400)
+        self.assertFalse(TeamMembership.objects.filter(team=self.north, user=self.esi).exists())
+
+    def test_teams_and_join_requests_cannot_be_deleted(self):
+        asked = self.ask(self.esi, self.north).data
+        self.assertIn(self.as_user(self.manager).delete(f'{API}teams/{self.north.pk}/').status_code, (403, 405))
+        self.assertTrue(Team.objects.filter(pk=self.north.pk).exists())
+        self.assertIn(self.as_user(self.manager).delete(f"{API}join-requests/{asked['id']}/").status_code, (404, 405))
+        self.assertTrue(TeamJoinRequest.objects.filter(pk=asked['id']).exists())

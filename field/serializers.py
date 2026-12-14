@@ -5,7 +5,7 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from .access import display_name
-from .models import REGIONS, FieldProfile, Organization, Team, Visit, phone_validator
+from .models import REGIONS, FieldProfile, Organization, Team, TeamJoinRequest, Visit, phone_validator
 
 
 User = get_user_model()
@@ -58,6 +58,30 @@ class TeamSerializer(serializers.ModelSerializer):
 class MemberSerializer(serializers.Serializer):
     user = serializers.IntegerField(min_value=1)
     is_lead = serializers.BooleanField(default=False)
+
+
+class JoinRequestInputSerializer(serializers.Serializer):
+    team = serializers.IntegerField(min_value=1)
+    message = serializers.CharField(max_length=300, required=False, allow_blank=True, default='')
+
+
+class JoinRequestSerializer(serializers.ModelSerializer):
+    team = serializers.SerializerMethodField()
+    person = serializers.SerializerMethodField()
+    decided_by = serializers.SerializerMethodField()
+
+    class Meta:
+        model = TeamJoinRequest
+        fields = ['id', 'team', 'person', 'message', 'status', 'created_at', 'decided_at', 'decided_by', 'reason']
+
+    def get_team(self, request):
+        return {'id': request.team_id, 'name': request.team.name}
+
+    def get_person(self, request):
+        return person_brief(request.user)
+
+    def get_decided_by(self, request):
+        return person_brief(request.decided_by) if request.decided_by else None
 
 
 class OrganizationSerializer(serializers.ModelSerializer):

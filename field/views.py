@@ -25,9 +25,11 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from . import stats
 from .access import (FieldAccess, FieldManager, display_name, has_field_access, is_manager, profile_of, team_ids)
 from .audit import client_ip, diff, record, snapshot
-from .models import AuditEvent, FieldProfile, LoginAttempt, Organization, Team, TeamMembership, Visit, VisitParticipant
-from .serializers import (LoginSerializer, MemberSerializer, OrganizationSerializer, PersonChangeSerializer,
-                          SignupSerializer, TeamSerializer, VisitInputSerializer, VisitSerializer)
+from .models import (AuditEvent, FieldProfile, LoginAttempt, Organization, Team, TeamJoinRequest, TeamMembership, Visit,
+                     VisitParticipant)
+from .serializers import (JoinRequestInputSerializer, JoinRequestSerializer, LoginSerializer, MemberSerializer,
+                          OrganizationSerializer, PersonChangeSerializer, SignupSerializer, TeamSerializer,
+                          VisitInputSerializer, VisitSerializer)
 
 
 logger = logging.getLogger('field')
@@ -373,8 +375,133 @@ class TeamViewSet(FieldViewMixin, mixins.ListModelMixin, mixins.RetrieveModelMix
         record(request, 'team.member_removed', team, changes={'member': [display_name(membership.user), None]})
         return Response(status=status.HTTP_204_NO_CONTENT)
 
+    @action(detail=False, methods=['get'])
+    def directory(self, request):
+        """Every active team, so anyone can see what they could ask to join."""
+        teams = (Team.objects.filter(is_active=True)
+                 .annotate(member_count=Count('memberships', filter=Q(memberships__left_at__isnull=True,
+                                                                      memberships__user__is_active=True)))
+                 .order_by('name'))
+        return Response([{'id': t.pk, 'name': t.name, 'description': t.description, 'member_count': t.member_count}
+                         for t in teams])
+
     def destroy(self, request, *args, **kwargs):
         raise PermissionDenied('Teams cannot be deleted. Mark the team inactive instead.')
+
+
+# Join requests ------------------------------------------------------------
+
+def active_membership(team, user):
+    return TeamMembership.objects.filter(team=team, user=user, left_at__isnull=True).first()
+
+
+class JoinRequestViewSet(FieldViewMixin, mixins.ListModelMixin, viewsets.GenericViewSet):
+    """Staff ask to join a team; a manager approves or declines. Requests are never deleted."""
+
+    serializer_class = JoinRequestSerializer
+    pagination_class = None
+    http_method_names = ['get', 'post']
+
+    def get_queryset(self):
+        requests = TeamJoinRequest.objects.select_related(
+            'team', 'user__field_profile', 'decided_by__field_profile')
+        if not is_manager(self.request.user):
+            requests = requests.filter(user=self.request.user)
+        wanted = self.request.query_params.get('status')
+        if wanted:
+            if wanted not in TeamJoinRequest.Status.values:
+                raise ValidationError({'status': 'Unknown status.'})
+            requests = requests.filter(status=wanted)
+        return requests[:200]
+
+    def get_permissions(self):
+        if self.action in ('approve', 'decline'):
+            return [FieldManager()]
+        return super().get_permissions()
+
+    def get_throttles(self):
+        return [FieldWriteThrottle()] if self.request.method != 'GET' else []
+
+    def locked_pending(self, pk):
+        # Lock the team before the request, as create does, so the two never deadlock.
+        found = TeamJoinRequest.objects.filter(pk=pk).values_list('team_id', flat=True).first()
+        if found is None:
+            raise NotFound('Join request not found.')
+        Team.objects.select_for_update().get(pk=found)
+        join = TeamJoinRequest.objects.select_for_update().select_related('team', 'user').get(pk=pk)
+        if join.status != TeamJoinRequest.Status.PENDING:
+            raise ValidationError({'detail': 'This request has already been dealt with.'})
+        return join
+
+    def respond(self, join):
+        join = TeamJoinRequest.objects.select_related(
+            'team', 'user__field_profile', 'decided_by__field_profile').get(pk=join.pk)
+        return Response(JoinRequestSerializer(join).data)
+
+    def create(self, request):
+        fields = JoinRequestInputSerializer(data=request.data)
+        fields.is_valid(raise_exception=True)
+        with transaction.atomic():
+            team = Team.objects.select_for_update().filter(pk=fields.validated_data['team'], is_active=True).first()
+            if team is None:
+                raise ValidationError({'team': 'Choose an active team.'})
+            if active_membership(team, request.user):
+                raise ValidationError({'team': f'You are already in {team.name}.'})
+            if TeamJoinRequest.objects.filter(team=team, user=request.user,
+                                              status=TeamJoinRequest.Status.PENDING).exists():
+                raise ValidationError({'team': f'You have already asked to join {team.name}.'})
+            join = TeamJoinRequest.objects.create(team=team, user=request.user,
+                                                  message=fields.validated_data['message'].strip())
+            record(request, 'team.join_requested', team, changes={'member': [None, display_name(request.user)]},
+                   reason=join.message)
+        response = self.respond(join)
+        response.status_code = status.HTTP_201_CREATED
+        return response
+
+    @action(detail=True, methods=['post'])
+    def cancel(self, request, pk=None):
+        with transaction.atomic():
+            join = self.locked_pending(pk)
+            if join.user_id != request.user.pk:
+                raise NotFound('Join request not found.')
+            join.status = TeamJoinRequest.Status.CANCELLED
+            join.decided_at = timezone.now()
+            join.save(update_fields=['status', 'decided_at'])
+            record(request, 'team.join_cancelled', join.team, changes={'member': [display_name(join.user), None]})
+        return self.respond(join)
+
+    @action(detail=True, methods=['post'])
+    def approve(self, request, pk=None):
+        with transaction.atomic():
+            join = self.locked_pending(pk)
+            if not join.team.is_active:
+                raise ValidationError({'detail': f'{join.team.name} is inactive. Reactivate it first.'})
+            if not has_field_access(join.user):
+                raise ValidationError({'detail': 'This account is not active, so it cannot join a team.'})
+            if active_membership(join.team, join.user) is None:
+                TeamMembership.objects.create(team=join.team, user=join.user)
+            join.status = TeamJoinRequest.Status.APPROVED
+            join.decided_at = timezone.now()
+            join.decided_by = request.user
+            join.save(update_fields=['status', 'decided_at', 'decided_by'])
+            record(request, 'team.join_approved', join.team, changes={'member': [None, display_name(join.user)]})
+        return self.respond(join)
+
+    @action(detail=True, methods=['post'])
+    def decline(self, request, pk=None):
+        reason = str(request.data.get('reason', '')).strip()
+        if len(reason) > 300:
+            raise ValidationError({'reason': 'Keep the reason under 300 characters.'})
+        with transaction.atomic():
+            join = self.locked_pending(pk)
+            join.status = TeamJoinRequest.Status.DECLINED
+            join.decided_at = timezone.now()
+            join.decided_by = request.user
+            join.reason = reason
+            join.save(update_fields=['status', 'decided_at', 'decided_by', 'reason'])
+            record(request, 'team.join_declined', join.team, changes={'member': [display_name(join.user), None]},
+                   reason=reason)
+        return self.respond(join)
 
 
 # Organizations ------------------------------------------------------------
