@@ -6,6 +6,7 @@ from rest_framework import serializers
 
 from .access import display_name
 from .models import REGIONS, FieldProfile, Organization, Team, TeamJoinRequest, Visit, phone_validator
+from .push import allowed_endpoint
 
 
 User = get_user_model()
@@ -178,3 +179,18 @@ class VisitSerializer(serializers.ModelSerializer):
     def get_can_edit(self, visit):
         from .views import can_change_visit
         return can_change_visit(self.context['request'].user, visit)
+
+
+class PushKeysSerializer(serializers.Serializer):
+    p256dh = serializers.RegexField(r'^[A-Za-z0-9_-]{80,100}=*$', max_length=150)
+    auth = serializers.RegexField(r'^[A-Za-z0-9_-]{16,40}=*$', max_length=50)
+
+
+class PushSubscriptionSerializer(serializers.Serializer):
+    endpoint = serializers.URLField(max_length=1000)
+    keys = PushKeysSerializer()
+
+    def validate_endpoint(self, value):
+        if not allowed_endpoint(value):
+            raise serializers.ValidationError('This browser’s notification service is not supported.')
+        return value

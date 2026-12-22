@@ -403,11 +403,28 @@ frontend. The design is in `docs/architecture/adr/0001-field-visit-reporting.md`
   audit log (who, when, IP address, device and a before/after of each changed field).
   The log cannot be edited or deleted through the app, the API or Django Admin.
 
+- Reports download as PDF or Excel from the Team tab. Managers can export everyone or any team,
+  team leads the teams they lead, and staff their own visits. Each download is audited, and one
+  person can make 30 an hour.
+- Phones can receive push notifications: sign-ups, join requests and deals won for managers; team
+  visits, team changes and follow-ups due (daily at 07:00) for staff.
+
+### Push notification setup
+
+1. Run `python manage.py generate_push_key` once. Treat the private key it prints as a secret.
+2. Set `WEB_PUSH_PRIVATE_KEY` and `WEB_PUSH_CONTACT` (an email address or https URL) on the web
+   service, the Celery worker and Celery beat. Without them the app says notifications are not set up.
+3. Apply migrations. The worker sends the messages and beat starts the daily reminders, so both must run.
+
+Changing the key later stops existing phones from receiving until they turn notifications on again.
+On iPhone, notifications only work after the app is added to the Home Screen.
+
 Field API routes (all under `/api/field/`): `auth/signup/`, `auth/token/`, `auth/token/refresh/`,
 `me/`, `visits/` (list, create, `PUT` to edit, `POST visits/<id>/void/`), `organizations/`,
 `teams/` (plus `teams/<id>/members/` and `teams/directory/`), `join-requests/` (plus
 `join-requests/<id>/cancel/`, and `approve/` and `decline/` for managers), `people/` (managers), `follow-ups/`,
-`performance/?scope=me|team:<id>|all&from=&to=`, and `audit/` (managers).
+`performance/?scope=me|team:<id>|all&from=&to=`, `export/<pdf|xlsx>/` (same parameters),
+`push/` (plus `push/subscribe/`, `push/unsubscribe/` and `push/test/`), and `audit/` (managers).
 
 ## Admin workflow
 

@@ -35,7 +35,8 @@ def bounds(start, end):
 def visits_between(start, end):
     low, high = bounds(start, end)
     return (Visit.objects.filter(voided_at__isnull=True, visited_at__gte=low, visited_at__lt=high)
-            .select_related('organization', 'team').prefetch_related('participants'))
+            .select_related('organization', 'team', 'author__field_profile')
+            .prefetch_related('participants__field_profile'))
 
 
 def first_visits(org_ids):

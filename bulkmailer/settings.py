@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 
+from celery.schedules import crontab
 from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
@@ -310,6 +311,10 @@ CELERY_BEAT_SCHEDULE = {
         "task": "mailing.tasks.dispatch_due_campaigns",
         "schedule": 60.0,
     },
+    "field-follow-ups": {
+        "task": "field.tasks.remind_follow_ups",
+        "schedule": crontab(hour=7, minute=0),
+    },
 }
 
 
@@ -353,6 +358,19 @@ ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
 CLAUDE_DRAFT_MODEL = os.getenv("CLAUDE_DRAFT_MODEL", "claude-opus-5-5").strip()
 CLAUDE_DRAFT_EFFORT = os.getenv("CLAUDE_DRAFT_EFFORT", "medium").strip()
 CLAUDE_DRAFT_RATE = os.getenv("CLAUDE_DRAFT_RATE", "20/hour").strip()
+
+
+# ---------------------------------------------------------
+# Field app push notifications (off when the key is empty)
+# ---------------------------------------------------------
+
+# Create one with: python manage.py generate_push_key
+# The web service and the Celery worker and beat all need the same value.
+WEB_PUSH_PRIVATE_KEY = os.getenv("WEB_PUSH_PRIVATE_KEY", "").strip()
+# Push services use this address to report problems.
+WEB_PUSH_CONTACT = os.getenv("WEB_PUSH_CONTACT", "").strip() or FRONTEND_URL
+if "@" in WEB_PUSH_CONTACT and not WEB_PUSH_CONTACT.startswith("mailto:"):
+    WEB_PUSH_CONTACT = f"mailto:{WEB_PUSH_CONTACT}"
 
 
 # ---------------------------------------------------------

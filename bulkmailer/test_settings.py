@@ -7,6 +7,7 @@ PASSWORD_HASHERS = ['django.contrib.auth.hashers.MD5PasswordHasher']
 CELERY_BROKER_URL = 'memory://'
 CELERY_RESULT_BACKEND = 'cache+memory://'
 RESEND_API_KEY = ''
+WEB_PUSH_PRIVATE_KEY = ''
 RESEND_FROM_EMAIL = 'sender@example.com'
 SECURE_SSL_REDIRECT = False
 

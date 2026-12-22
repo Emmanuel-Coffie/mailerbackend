@@ -187,6 +187,18 @@ class VisitParticipant(models.Model):
         constraints = [models.UniqueConstraint(fields=['visit', 'user'], name='unique_visit_participant')]
 
 
+class PushSubscription(models.Model):
+    """One phone or browser that turned on notifications."""
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='push_subscriptions')
+    endpoint = models.URLField(max_length=1000)
+    endpoint_hash = models.CharField(max_length=64, unique=True)  # sha256; the address itself is too long to index
+    p256dh = models.CharField(max_length=150)
+    auth = models.CharField(max_length=50)
+    created_at = models.DateTimeField(default=timezone.now)
+    reminded_on = models.DateField(null=True, blank=True)
+
+
 class LoginAttempt(models.Model):
     """Failed field sign-ins per username and address, locked row by row so counts stay exact."""
 

@@ -10,6 +10,7 @@ from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Max, Prefetch, Q
+from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import mixins, status, viewsets
@@ -22,14 +23,14 @@ from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
 from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from . import stats
+from . import push, report_excel, report_pdf, reports, stats
 from .access import (FieldAccess, FieldManager, display_name, has_field_access, is_manager, profile_of, team_ids)
 from .audit import client_ip, diff, record, snapshot
-from .models import (AuditEvent, FieldProfile, LoginAttempt, Organization, Team, TeamJoinRequest, TeamMembership, Visit,
-                     VisitParticipant)
+from .models import (AuditEvent, FieldProfile, LoginAttempt, Organization, PushSubscription, Team, TeamJoinRequest,
+                     TeamMembership, Visit, VisitParticipant)
 from .serializers import (JoinRequestInputSerializer, JoinRequestSerializer, LoginSerializer, MemberSerializer,
-                          OrganizationSerializer, PersonChangeSerializer, SignupSerializer, TeamSerializer,
-                          VisitInputSerializer, VisitSerializer)
+                          OrganizationSerializer, PersonChangeSerializer, PushSubscriptionSerializer, SignupSerializer,
+                          TeamSerializer, VisitInputSerializer, VisitSerializer)
 
 
 logger = logging.getLogger('field')
@@ -58,6 +59,11 @@ class LoginThrottle(AnonRateThrottle):
 class FieldWriteThrottle(UserRateThrottle):
     scope = 'field_write'
     rate = '120/hour'
+
+
+class ExportThrottle(UserRateThrottle):
+    scope = 'field_export'
+    rate = '30/hour'
 
 
 class AuditPagination(PageNumberPagination):
@@ -155,6 +161,8 @@ def signup(request):
             user = User.objects.create_user(username, email=values['email'], password=values['password'], is_active=False)
             FieldProfile.objects.create(user=user, full_name=values['full_name'].strip(), phone=values['phone'].strip())
             record(request, 'account.signup', user, actor=user)
+            push.notify(push.managers(), 'New sign-up', f'{display_name(user)} is waiting for approval.', '/field/people',
+                        tag='sign-ups')
     except IntegrityError:
         raise ValidationError({'username': 'This username is taken. Try another one.'})
     return Response({'detail': 'Thanks for signing up. A manager will review your account and let you know.'},
@@ -357,6 +365,8 @@ class TeamViewSet(FieldViewMixin, mixins.ListModelMixin, mixins.RetrieveModelMix
         if membership is None:
             TeamMembership.objects.create(team=team, user=user, is_lead=is_lead)
             record(request, 'team.member_added', team, changes={'member': [None, display_name(user)], 'is_lead': [None, is_lead]})
+            push.notify([user], f'You’re in {team.name}', f'{display_name(request.user)} added you to the team.', '/field/more',
+                        tag=f'team-{team.pk}', exclude=request.user)
         elif membership.is_lead != is_lead:
             membership.is_lead = is_lead
             membership.save(update_fields=['is_lead'])
@@ -454,6 +464,9 @@ class JoinRequestViewSet(FieldViewMixin, mixins.ListModelMixin, viewsets.Generic
                                                   message=fields.validated_data['message'].strip())
             record(request, 'team.join_requested', team, changes={'member': [None, display_name(request.user)]},
                    reason=join.message)
+            push.notify(push.managers(), f'{display_name(request.user)} wants to join {team.name}',
+                        join.message or 'Approve or decline the request.', '/field/teams', tag=f'join-{join.pk}',
+                        exclude=request.user)
         response = self.respond(join)
         response.status_code = status.HTTP_201_CREATED
         return response
@@ -485,6 +498,8 @@ class JoinRequestViewSet(FieldViewMixin, mixins.ListModelMixin, viewsets.Generic
             join.decided_by = request.user
             join.save(update_fields=['status', 'decided_at', 'decided_by'])
             record(request, 'team.join_approved', join.team, changes={'member': [None, display_name(join.user)]})
+            push.notify([join.user], f'You’re in {join.team.name}', 'Your request to join was approved.', '/field/more',
+                        tag=f'join-{join.pk}', exclude=request.user)
         return self.respond(join)
 
     @action(detail=True, methods=['post'])
@@ -501,6 +516,8 @@ class JoinRequestViewSet(FieldViewMixin, mixins.ListModelMixin, viewsets.Generic
             join.save(update_fields=['status', 'decided_at', 'decided_by', 'reason'])
             record(request, 'team.join_declined', join.team, changes={'member': [display_name(join.user), None]},
                    reason=reason)
+            push.notify([join.user], f'Your request to join {join.team.name}', reason or 'A manager declined it this time.',
+                        '/field/more', tag=f'join-{join.pk}', exclude=request.user)
         return self.respond(join)
 
 
@@ -635,6 +652,7 @@ class VisitViewSet(FieldViewMixin, mixins.ListModelMixin, mixins.RetrieveModelMi
             visit = Visit(author=request.user)
             apply_visit(visit, values, participants)
             record(request, 'visit.created', visit, changes=diff({}, visit_snapshot(visit)))
+            push.visit_logged(visit, request.user)
         return Response(self.get_serializer(self.get_queryset().get(pk=visit.pk)).data, status=status.HTTP_201_CREATED)
 
     def update(self, request, pk=None):
@@ -692,35 +710,77 @@ def follow_ups(request):
 @field_view(['GET'])
 def performance(request):
     start, end = stats.parse_period(request.query_params)
-    visits = stats.visits_between(start, end)
-    scope = request.query_params.get('scope', 'me')
-    user = request.user
-    if scope == 'me':
-        mine = list(visits.filter(participants=user).distinct())
-        return Response({**stats.build(mine, start, end), 'scope': {'type': 'me', 'name': display_name(user)}})
-    if scope.startswith('team:') and scope[5:].isdecimal():
-        team = Team.objects.filter(pk=int(scope[5:])).first()
-        if team is None or (not is_manager(user) and team.pk not in team_ids(user)):
-            raise NotFound('Team not found.')
-        memberships = stats.memberships_by_team([team.pk])
-        credited = [v for v in visits if stats.credited_to_team(v, team.pk, memberships.get(team.pk, []))]
-        members = {m.user_id: m.user for m in TeamMembership.objects.filter(team=team, left_at__isnull=True)
-                   .select_related('user__field_profile')}
-        return Response({**stats.build(credited, start, end, people=members),
-                         'scope': {'type': 'team', 'id': team.pk, 'name': team.name}})
-    if scope == 'all':
-        if not is_manager(user):
-            raise PermissionDenied('Only field managers can see everyone’s performance.')
-        everyone = list(visits)
-        people_map = {p.user_id: p.user for p in FieldProfile.objects.filter(status=FieldProfile.Status.ACTIVE).select_related('user__field_profile')}
-        for visit in everyone:
-            for participant in visit.participants.all():
-                people_map.setdefault(participant.pk, participant)
-        teams = list(Team.objects.filter(is_active=True))
-        return Response({**stats.build(everyone, start, end, people=people_map, teams=teams,
-                                       team_memberships=stats.memberships_by_team()),
-                         'scope': {'type': 'all', 'name': 'Everyone'}})
-    raise ValidationError({'scope': 'Use me, all or team:<id>.'})
+    numbers, _, scope = reports.numbers_for(request.user, request.query_params.get('scope', 'me'), start, end)
+    return Response({**numbers, 'scope': scope})
+
+
+# Report downloads ----------------------------------------------------------
+
+EXPORTS = {
+    'pdf': (report_pdf.write, 'application/pdf'),
+    'xlsx': (report_excel.write, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'),
+}
+
+
+@field_view(['GET'])
+@throttle_classes([ExportThrottle])
+def export_report(request, kind):
+    """Your own visits, a team you lead, or (managers) any team or everyone, as a PDF or Excel file."""
+    writer, content_type = EXPORTS[kind]
+    report = reports.gather(request.user, request.query_params)
+    content = reports.as_file(writer, report)
+    with transaction.atomic():
+        record(request, 'report.exported', changes={
+            'report': [None, report.scope['name']], 'period': [None, report.period], 'file': [None, kind],
+            'visits': [None, len(report.visits)]})
+    return HttpResponse(content, content_type=content_type, headers={
+        'Content-Disposition': f'attachment; filename="field-visits-{report.start}-to-{report.end}.{kind}"',
+        'Cache-Control': 'no-store'})
+
+
+# Push notifications --------------------------------------------------------
+
+@field_view(['GET'])
+def push_settings(request):
+    return Response({'public_key': push.public_key()})
+
+
+def endpoint_hash(endpoint):
+    return hashlib.sha256(endpoint.encode()).hexdigest()
+
+
+@field_view(['POST'])
+@throttle_classes([FieldWriteThrottle])
+def push_subscribe(request):
+    if not push.public_key():
+        raise ValidationError({'detail': 'Notifications are not set up on the server yet.'})
+    fields = PushSubscriptionSerializer(data=request.data)
+    fields.is_valid(raise_exception=True)
+    endpoint, keys = fields.validated_data['endpoint'], fields.validated_data['keys']
+    with transaction.atomic():
+        # A shared phone keeps one address, so it always belongs to whoever turned it on last.
+        PushSubscription.objects.update_or_create(endpoint_hash=endpoint_hash(endpoint), defaults={
+            'user': request.user, 'endpoint': endpoint, 'p256dh': keys['p256dh'], 'auth': keys['auth']})
+        keep = list(PushSubscription.objects.filter(user=request.user).order_by('-pk')
+                    .values_list('pk', flat=True)[:push.MAX_DEVICES])
+        PushSubscription.objects.filter(user=request.user).exclude(pk__in=keep).delete()
+    return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+@field_view(['POST'])
+@throttle_classes([FieldWriteThrottle])
+def push_unsubscribe(request):
+    PushSubscription.objects.filter(user=request.user,
+                                    endpoint_hash=endpoint_hash(str(request.data.get('endpoint', '')))).delete()
+    return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+@field_view(['POST'])
+@throttle_classes([FieldWriteThrottle])
+def push_test(request):
+    push.notify([request.user], 'Notifications are on', 'You’ll hear about follow-ups, team visits and requests here.',
+                '/field', tag='test')
+    return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 # Audit log -----------------------------------------------------------------

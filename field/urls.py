@@ -1,4 +1,4 @@
-from django.urls import include, path
+from django.urls import include, path, re_path
 from rest_framework.routers import DefaultRouter
 from rest_framework_simplejwt.views import TokenRefreshView
 
@@ -19,6 +19,11 @@ urlpatterns = [
     path('people/<int:pk>/', views.person),
     path('follow-ups/', views.follow_ups),
     path('performance/', views.performance),
+    re_path(r'^export/(?P<kind>pdf|xlsx)/$', views.export_report),
+    path('push/', views.push_settings),
+    path('push/subscribe/', views.push_subscribe),
+    path('push/unsubscribe/', views.push_unsubscribe),
+    path('push/test/', views.push_test),
     path('audit/', views.audit_log),
     path('', include(router.urls)),
 ]
