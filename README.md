@@ -415,6 +415,8 @@ frontend. The design is in `docs/architecture/adr/0001-field-visit-reporting.md`
 2. Set `WEB_PUSH_PRIVATE_KEY` and `WEB_PUSH_CONTACT` (an email address or https URL) on the web
    service, the Celery worker and Celery beat. Without them the app says notifications are not set up.
 3. Apply migrations. The worker sends the messages and beat starts the daily reminders, so both must run.
+   With a single worker, add `-B` to its command to run beat inside it:
+   `celery -A bulkmailer worker -B --loglevel=info --concurrency=1`.
 
 Changing the key later stops existing phones from receiving until they turn notifications on again.
 On iPhone, notifications only work after the app is added to the Home Screen.
